@@ -1,0 +1,138 @@
+"""Client-facing request operations. The caller owns the transaction."""
+from datetime import timedelta, timezone
+from uuid import UUID
+
+from sqlalchemy import func, select
+from sqlalchemy.dialects.postgresql import insert
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from app.database.models import (
+    Employee, Notification, RequestStatus, RequestStatusHistory,
+    Service, ServiceCategory, ServiceRequest, User,
+)
+from app.services.catalog import format_price
+
+ENTERPRISE_TZ = timezone(timedelta(hours=3))
+PAGE_SIZE = 5
+PRIORITY_NAMES = {'urgent': 'Срочно', 'normal': 'Планово'}
+
+
+class RequestError(ValueError):
+    """An expected, safe-to-display business error."""
+
+
+def validate_comment(value: str) -> str:
+    value = value.strip()
+    if not 1 <= len(value) <= 2000 or '\x00' in value:
+        raise RequestError('Опишите задачу текстом от 1 до 2000 символов.')
+    return value
+
+
+async def create_request(session: AsyncSession, *, telegram_id: int,
+                         service_id: int, priority: str, comment: str,
+                         idempotency_key: UUID) -> ServiceRequest:
+    if priority not in PRIORITY_NAMES:
+        raise RequestError('Выберите приоритет заново.')
+    comment = validate_comment(comment)
+    if not 0 < service_id <= 2**63 - 1:
+        raise RequestError('Услуга недоступна.')
+    # Lock the client during creation, including concurrent profile changes.
+    client = await session.scalar(select(User).where(
+        User.telegram_id == telegram_id, User.is_active.is_(True)
+    ).with_for_update())
+    if client is None:
+        raise RequestError('Профиль недоступен. Используйте /start.')
+    existing = await session.scalar(select(ServiceRequest).where(
+        ServiceRequest.idempotency_key == idempotency_key
+    ))
+    if existing is not None:
+        if existing.client_id != client.id:
+            raise RequestError('Черновик недоступен. Оформите заявку заново.')
+        return existing
+    # Prevent disabling the service/category while the request is being saved.
+    service = await session.scalar(select(Service).join(
+        ServiceCategory, ServiceCategory.id == Service.category_id
+    ).where(Service.id == service_id, Service.is_active.is_(True),
+            ServiceCategory.is_active.is_(True)).with_for_update(
+                read=True, of=(Service, ServiceCategory)))
+    if service is None:
+        raise RequestError('Услуга больше недоступна. Выберите другую услугу.')
+    status = await session.scalar(select(RequestStatus).where(
+        RequestStatus.is_initial.is_(True)))
+    if status is None:
+        raise RequestError('Оформление временно недоступно. Обратитесь в диспетчерскую.')
+    stmt = insert(ServiceRequest).values(
+        client_id=client.id, service_id=service.id, status_code=status.code,
+        priority=priority, comment=comment, idempotency_key=idempotency_key,
+        client_name_snapshot=client.full_name, client_phone_snapshot=client.phone,
+        service_name_snapshot=service.name, catalog_price_snapshot=service.price,
+        catalog_price_unit_snapshot=service.price_unit,
+    ).on_conflict_do_nothing(index_elements=[ServiceRequest.idempotency_key]).returning(ServiceRequest.id)
+    request_id = await session.scalar(stmt)
+    if request_id is None:
+        existing = await session.scalar(select(ServiceRequest).where(
+            ServiceRequest.idempotency_key == idempotency_key,
+            ServiceRequest.client_id == client.id))
+        if existing is None:
+            raise RequestError('Черновик недоступен. Оформите заявку заново.')
+        return existing
+    session.add(RequestStatusHistory(request_id=request_id, new_status_code=status.code))
+    # Persist events now; actual Telegram delivery will be implemented in sprint 5.
+    recipients = await session.scalars(select(Employee.telegram_id).where(
+        Employee.is_active.is_(True), Employee.role.in_(['admin', 'dispatcher']),
+        Employee.telegram_id.is_not(None)))
+    for recipient in recipients:
+        session.add(Notification(request_id=request_id, recipient_telegram_id=recipient,
+                                 event_type='request.created', payload={},
+                                 deduplication_key=f'request:{request_id}:created:{recipient}'))
+    await session.flush()
+    return await session.get(ServiceRequest, request_id)
+
+
+def own_requests(telegram_id: int):
+    return (select(ServiceRequest, RequestStatus.name)
+            .join(User, User.id == ServiceRequest.client_id)
+            .join(RequestStatus, RequestStatus.code == ServiceRequest.status_code)
+            .where(User.telegram_id == telegram_id, User.is_active.is_(True)))
+
+
+async def list_requests(session: AsyncSession, telegram_id: int, page: int = 0):
+    base = own_requests(telegram_id)
+    total = await session.scalar(select(func.count()).select_from(base.subquery()))
+    pages = max(1, (total + PAGE_SIZE - 1) // PAGE_SIZE)
+    page = max(0, min(page, pages - 1))
+    rows = (await session.execute(base.order_by(ServiceRequest.created_at.desc(), ServiceRequest.id.desc())
+                                  .offset(page * PAGE_SIZE).limit(PAGE_SIZE))).all()
+    return rows, page, pages
+
+
+async def get_request(session: AsyncSession, telegram_id: int, request_id: int):
+    return (await session.execute(own_requests(telegram_id).where(
+        ServiceRequest.id == request_id))).one_or_none()
+
+
+def request_number(request_id: int) -> str:
+    return f'ФН-{request_id:06d}'
+
+
+def local_date(value) -> str:
+    # Enterprise operates at UTC+3; all database timestamps remain timezone-aware.
+    return value.astimezone(ENTERPRISE_TZ).strftime('%d.%m.%Y %H:%M')
+
+
+def local_datetime_input(value) -> str:
+    return value.astimezone(ENTERPRISE_TZ).strftime('%Y-%m-%dT%H:%M') if value is not None else ''
+
+
+def request_text(request: ServiceRequest, status_name: str) -> str:
+    lines = [f'Заявка № {request_number(request.id)}', '',
+             f'Услуга: {request.service_name_snapshot}', f'Статус: {status_name}',
+             f'Приоритет: {PRIORITY_NAMES.get(request.priority, request.priority)}',
+             f'Дата: {local_date(request.created_at)}',
+             ('Согласованное время: ' + local_date(request.scheduled_at) + ' (UTC+3)'
+              if request.scheduled_at is not None else 'Время оказания услуги: уточняется.'),
+             f'Стоимость по каталогу: {format_price(request.catalog_price_snapshot, request.catalog_price_unit_snapshot)}',
+             ('Согласованная стоимость: ' + format_price(request.agreed_price)
+              if request.agreed_price is not None else 'Итоговую стоимость согласует диспетчер.'),
+             '', f'Ваш комментарий:\n{request.comment}']
+    return '\n'.join(lines)

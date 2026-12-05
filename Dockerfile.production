@@ -1,0 +1,12 @@
+FROM python:3.13-slim
+ENV PYTHONUNBUFFERED=1 PYTHONDONTWRITEBYTECODE=1 PIP_DISABLE_PIP_VERSION_CHECK=1
+WORKDIR /srv/phoenix
+COPY pyproject.toml constraints.production.txt ./
+COPY app ./app
+RUN pip install --no-cache-dir --constraint constraints.production.txt . && pip check \
+    && groupadd --system --gid 10001 phoenix \
+    && useradd --system --uid 10001 --gid 10001 --no-create-home phoenix
+COPY alembic.ini ./
+COPY migrations ./migrations
+COPY scripts ./scripts
+USER 10001:10001

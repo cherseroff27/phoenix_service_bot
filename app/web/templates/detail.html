@@ -1,0 +1,30 @@
+{% extends 'base.html' %}
+{% block content %}{% set r,status_name,dispatcher_name = row %}
+<a class="back" href="/requests">← Все заявки</a>
+<div class="heading"><div><h1>{{ r.id|request_number }}</h1><p class="muted">{{ r.created_at|local_date }} · {{ priority_names.get(r.priority,r.priority) }}</p></div><span class="status {{ r.status_code }}">{{ status_name }}</span></div>
+{% if error %}<p class="error" role="alert">{{ error }} Данные в карточке обновлены; проверьте их перед повторной отправкой.</p>{% elif saved %}<p class="success" role="status">Изменения сохранены.</p>{% endif %}
+<div class="detail-grid">
+<section class="panel"><h2>{{ r.service_name_snapshot }}</h2><dl><dt>Клиент</dt><dd>{{ r.client_name_snapshot }}</dd><dt>Телефон</dt><dd><a href="tel:+{{ r.client_phone_snapshot }}">+{{ r.client_phone_snapshot }}</a></dd><dt>Адрес</dt><dd>{{ r.address or 'Не уточнён' }}</dd><dt>Цена по каталогу</dt><dd>{{ r.catalog_price_snapshot|money(r.catalog_price_unit_snapshot) }}</dd><dt>Согласованная стоимость</dt><dd>{{ r.agreed_price|money }}</dd><dt>Согласованная дата и время (UTC+3)</dt><dd>{{ r.scheduled_at|local_date if r.scheduled_at else 'Не согласованы' }}</dd><dt>Диспетчер</dt><dd>{{ dispatcher_name or 'Не назначен' }}</dd></dl><h3>Комментарий клиента</h3><p class="pre">{{ r.comment }}</p></section>
+<section class="panel"><h2>Сопровождение</h2>
+{% if can_take %}
+<p class="muted">Примите заявку, чтобы закрепить её за собой и начать обработку.</p>
+<form method="post" action="/requests/{{ r.id }}/action" class="stack"><input type="hidden" name="csrf" value="{{ csrf }}"><input type="hidden" name="version" value="{{ r.version }}"><button name="action" value="take" type="submit">Взять в работу</button></form>
+{% elif can_edit %}
+<form method="post" action="/requests/{{ r.id }}/action" class="stack">
+<input type="hidden" name="csrf" value="{{ csrf }}"><input type="hidden" name="version" value="{{ r.version }}">
+<label>Адрес выполнения работ<input name="address" maxlength="500" value="{{ r.address or '' }}" placeholder="Улица, дом, квартира"></label>
+<label>Согласованная стоимость, ₽<input name="agreed_price" inputmode="decimal" maxlength="13" value="{{ r.agreed_price if r.agreed_price is not none else '' }}" placeholder="Уточняется"></label>
+{% set scheduled = r.scheduled_at|local_datetime_input %}
+<label>Согласованная дата (UTC+3)<input type="date" name="scheduled_date" value="{{ scheduled[:10] }}"></label>
+<label>Согласованное время (UTC+3)<input type="text" name="scheduled_time" value="{{ scheduled[11:16] }}" placeholder="14:30" maxlength="5" pattern="([01][0-9]|2[0-3]):[0-5][0-9]" title="Время в формате ЧЧ:ММ, от 00:00 до 23:59" aria-describedby="scheduled-help"></label>
+<p id="scheduled-help" class="muted small">24-часовой формат (ЧЧ:ММ), например 09:00 или 18:30. Оставьте оба поля пустыми, если время ещё не согласовано.</p>
+<label>Внутренний комментарий<textarea name="internal_comment" rows="3" maxlength="2000">{{ r.internal_comment or '' }}</textarea></label>
+<button class="secondary" name="action" value="save" type="submit">Сохранить данные</button>
+{% if targets %}<div class="transition-box"><h3>Изменить статус</h3><label>Следующий статус<select name="target_status"><option value="">Выберите статус</option>{% for s in targets %}<option value="{{ s.code }}">{{ s.name }}</option>{% endfor %}</select></label>
+{% if targets|selectattr('requires_reason')|list %}<label>Причина отказа (если выбран отказ)<textarea name="rejection_reason" rows="2" maxlength="1000" placeholder="Причина, которую можно сообщить клиенту"></textarea></label>{% endif %}
+<p class="muted small">При смене статуса данные выше также сохраняются. Причина отказа будет доступна для уведомления клиента.</p><button name="action" value="transition" type="submit">Изменить статус</button></div>{% endif %}
+</form>
+{% else %}<p class="muted">Заявка доступна только для просмотра: она завершена либо закреплена за другим диспетчером.</p><h3>Внутренний комментарий</h3><p class="pre">{{ r.internal_comment or '—' }}</p><h3>Причина отказа</h3><p class="pre">{{ r.rejection_reason or '—' }}</p>{% endif %}</section></div>
+<section class="panel"><h2>Исполнители и расписание</h2><p class="muted">Назначения сотрудников, время и продолжительность работ.</p><a class="button secondary" href="/requests/{{ r.id }}/assignments">Открыть назначения →</a></section>
+<section class="panel"><h2>История статусов</h2>{% for event, name, actor in history %}<div class="history"><strong>{{ name }}</strong><span>{{ event.created_at|local_date }} · {{ actor or 'Система / клиент' }}</span>{% if event.public_comment %}<p class="pre">{{ event.public_comment }}</p>{% endif %}</div>{% else %}<p class="muted">Нет записей.</p>{% endfor %}</section>
+{% endblock %}

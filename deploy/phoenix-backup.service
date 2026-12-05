@@ -1,0 +1,10 @@
+[Unit]
+Description=Phoenix Service PostgreSQL backup
+Requires=docker.service
+After=docker.service
+
+[Service]
+Type=oneshot
+WorkingDirectory=/opt/phoenix_service
+UMask=0077
+ExecStart=/usr/bin/python3 -m scripts.backup_database --production create --retention-days 14

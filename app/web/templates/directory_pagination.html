@@ -1,0 +1,1 @@
+<nav class="pagination" aria-label="Страницы">{% if page > 1 %}<a class="button secondary" href="{{ previous }}">← Назад</a>{% endif %}<span>Страница {{ page }} из {{ pages }}</span>{% if page < pages %}<a class="button secondary" href="{{ following }}">Далее →</a>{% endif %}</nav>

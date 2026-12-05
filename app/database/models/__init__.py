@@ -1,0 +1,196 @@
+"""ORM models for the Phoenix Service MVP."""
+
+from datetime import datetime
+from decimal import Decimal
+from uuid import UUID
+
+from sqlalchemy import (
+    BigInteger, Boolean, CheckConstraint, DateTime, ForeignKey, Index,
+    Integer, Numeric, String, Text, Uuid, func, text,
+)
+from sqlalchemy.dialects.postgresql import JSONB
+from sqlalchemy.orm import Mapped, mapped_column
+
+from app.database.base import Base
+
+
+class TimestampMixin:
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now()
+    )
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now(), onupdate=func.now()
+    )
+
+
+class User(TimestampMixin, Base):
+    __tablename__ = "users"
+    __table_args__ = (
+        CheckConstraint("telegram_id > 0", name="telegram_id_positive"),
+        CheckConstraint("phone ~ '^7[0-9]{10}$'", name="phone_format"),
+        CheckConstraint("phone_source IN ('manual', 'telegram_contact')", name="phone_source"),
+        CheckConstraint("length(btrim(full_name)) >= 3", name="full_name_length"),
+    )
+    id: Mapped[int] = mapped_column(BigInteger, primary_key=True)
+    telegram_id: Mapped[int] = mapped_column(BigInteger, unique=True)
+    full_name: Mapped[str] = mapped_column(String(200))
+    phone: Mapped[str] = mapped_column(String(11))
+    phone_source: Mapped[str] = mapped_column(String(20), server_default="manual")
+    is_active: Mapped[bool] = mapped_column(Boolean, server_default=text("true"))
+
+
+class Employee(TimestampMixin, Base):
+    __tablename__ = "employees"
+    __table_args__ = (
+        CheckConstraint("role IN ('admin', 'dispatcher', 'executor')", name="role"),
+        CheckConstraint("phone IS NULL OR phone ~ '^7[0-9]{10}$'", name="phone_format"),
+        CheckConstraint("telegram_id IS NULL OR telegram_id > 0", name="telegram_id_positive"),
+        CheckConstraint(
+            "(role = 'executor' AND login IS NULL AND password_hash IS NULL) OR "
+            "(role IN ('admin', 'dispatcher') AND login IS NOT NULL AND password_hash IS NOT NULL)",
+            name="web_credentials",
+        ),
+    )
+    id: Mapped[int] = mapped_column(BigInteger, primary_key=True)
+    full_name: Mapped[str] = mapped_column(String(200))
+    phone: Mapped[str | None] = mapped_column(String(11))
+    role: Mapped[str] = mapped_column(String(20))
+    specialization: Mapped[str | None] = mapped_column(String(250))
+    telegram_id: Mapped[int | None] = mapped_column(BigInteger, unique=True)
+    login: Mapped[str | None] = mapped_column(String(100), unique=True)
+    password_hash: Mapped[str | None] = mapped_column(String(255))
+    is_active: Mapped[bool] = mapped_column(Boolean, server_default=text("true"))
+
+
+class StaffSession(Base):
+    __tablename__ = "staff_sessions"
+    token_hash: Mapped[str] = mapped_column(String(64), primary_key=True)
+    employee_id: Mapped[int] = mapped_column(ForeignKey("employees.id", ondelete="CASCADE"), index=True)
+    fingerprint: Mapped[str] = mapped_column(String(64))
+    expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), index=True)
+
+
+class ServiceCategory(TimestampMixin, Base):
+    __tablename__ = "service_categories"
+    id: Mapped[int] = mapped_column(BigInteger, primary_key=True)
+    code: Mapped[str] = mapped_column(String(100), unique=True)
+    name: Mapped[str] = mapped_column(String(200))
+    sort_order: Mapped[int] = mapped_column(Integer, server_default="0")
+    is_active: Mapped[bool] = mapped_column(Boolean, server_default=text("true"))
+
+
+class Service(TimestampMixin, Base):
+    __tablename__ = "services"
+    __table_args__ = (
+        CheckConstraint("price IS NULL OR price >= 0", name="price_nonnegative"),
+    )
+    id: Mapped[int] = mapped_column(BigInteger, primary_key=True)
+    category_id: Mapped[int] = mapped_column(ForeignKey("service_categories.id", ondelete="RESTRICT"), index=True)
+    code: Mapped[str] = mapped_column(String(100), unique=True)
+    name: Mapped[str] = mapped_column(String(200))
+    description: Mapped[str] = mapped_column(Text, server_default="")
+    price: Mapped[Decimal | None] = mapped_column(Numeric(12, 2))
+    price_unit: Mapped[str | None] = mapped_column(String(100))
+    image_url: Mapped[str | None] = mapped_column(Text)
+    sort_order: Mapped[int] = mapped_column(Integer, server_default="0")
+    is_active: Mapped[bool] = mapped_column(Boolean, server_default=text("true"))
+
+
+class RequestStatus(Base):
+    __tablename__ = "request_statuses"
+    __table_args__ = (
+        CheckConstraint("jsonb_typeof(allowed_transitions) = 'array'", name="transitions_array"),
+        Index("uq_request_statuses_initial", "is_initial", unique=True,
+              postgresql_where=text("is_initial")),
+    )
+    code: Mapped[str] = mapped_column(String(50), primary_key=True)
+    name: Mapped[str] = mapped_column(String(100))
+    allowed_transitions: Mapped[list[str]] = mapped_column(JSONB, server_default=text("'[]'::jsonb"))
+    is_initial: Mapped[bool] = mapped_column(Boolean, server_default=text("false"))
+    is_terminal: Mapped[bool] = mapped_column(Boolean, server_default=text("false"))
+    requires_reason: Mapped[bool] = mapped_column(Boolean, server_default=text("false"))
+    sort_order: Mapped[int] = mapped_column(Integer, server_default="0")
+
+
+class ServiceRequest(TimestampMixin, Base):
+    __tablename__ = "requests"
+    __table_args__ = (
+        CheckConstraint("priority IN ('urgent', 'normal')", name="priority"),
+        CheckConstraint("length(btrim(comment)) BETWEEN 1 AND 2000", name="comment_length"),
+        CheckConstraint("agreed_price IS NULL OR agreed_price >= 0", name="agreed_price_nonnegative"),
+        CheckConstraint("version >= 1", name="version_positive"),
+        Index("ix_requests_status_created", "status_code", "created_at"),
+    )
+    id: Mapped[int] = mapped_column(BigInteger, primary_key=True)
+    client_id: Mapped[int] = mapped_column(ForeignKey("users.id", ondelete="RESTRICT"), index=True)
+    service_id: Mapped[int] = mapped_column(ForeignKey("services.id", ondelete="RESTRICT"))
+    dispatcher_id: Mapped[int | None] = mapped_column(ForeignKey("employees.id", ondelete="RESTRICT"), index=True)
+    status_code: Mapped[str] = mapped_column(ForeignKey("request_statuses.code", ondelete="RESTRICT"))
+    priority: Mapped[str] = mapped_column(String(20))
+    comment: Mapped[str] = mapped_column(Text)
+    address: Mapped[str | None] = mapped_column(String(500))
+    agreed_price: Mapped[Decimal | None] = mapped_column(Numeric(12, 2))
+    scheduled_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    internal_comment: Mapped[str | None] = mapped_column(Text)
+    rejection_reason: Mapped[str | None] = mapped_column(Text)
+    client_name_snapshot: Mapped[str] = mapped_column(String(200))
+    client_phone_snapshot: Mapped[str] = mapped_column(String(11))
+    service_name_snapshot: Mapped[str] = mapped_column(String(200))
+    catalog_price_snapshot: Mapped[Decimal | None] = mapped_column(Numeric(12, 2))
+    catalog_price_unit_snapshot: Mapped[str | None] = mapped_column(String(100))
+    idempotency_key: Mapped[UUID] = mapped_column(Uuid, unique=True)
+    version: Mapped[int] = mapped_column(Integer, server_default="1")
+    accepted_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+
+
+class RequestStatusHistory(Base):
+    __tablename__ = "request_status_history"
+    id: Mapped[int] = mapped_column(BigInteger, primary_key=True)
+    request_id: Mapped[int] = mapped_column(ForeignKey("requests.id", ondelete="RESTRICT"), index=True)
+    old_status_code: Mapped[str | None] = mapped_column(ForeignKey("request_statuses.code", ondelete="RESTRICT"))
+    new_status_code: Mapped[str] = mapped_column(ForeignKey("request_statuses.code", ondelete="RESTRICT"))
+    changed_by_id: Mapped[int | None] = mapped_column(ForeignKey("employees.id", ondelete="RESTRICT"))
+    public_comment: Mapped[str | None] = mapped_column(Text)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+
+
+class Appointment(TimestampMixin, Base):
+    __tablename__ = "appointments"
+    __table_args__ = (
+        CheckConstraint("end_at > start_at", name="time_interval"),
+        Index("ix_appointments_employee_time", "employee_id", "start_at", "end_at"),
+    )
+    id: Mapped[int] = mapped_column(BigInteger, primary_key=True)
+    request_id: Mapped[int] = mapped_column(ForeignKey("requests.id", ondelete="RESTRICT"), index=True)
+    employee_id: Mapped[int] = mapped_column(ForeignKey("employees.id", ondelete="RESTRICT"))
+    start_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    end_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    is_cancelled: Mapped[bool] = mapped_column(Boolean, server_default=text("false"))
+
+
+class Notification(Base):
+    __tablename__ = "notifications"
+    __table_args__ = (
+        CheckConstraint("state IN ('pending', 'processing', 'sent', 'failed')", name="state"),
+        CheckConstraint("attempts >= 0", name="attempts_nonnegative"),
+        Index("ix_notifications_state_next_attempt", "state", "next_attempt_at"),
+    )
+    id: Mapped[int] = mapped_column(BigInteger, primary_key=True)
+    request_id: Mapped[int] = mapped_column(ForeignKey("requests.id", ondelete="RESTRICT"), index=True)
+    recipient_telegram_id: Mapped[int] = mapped_column(BigInteger)
+    event_type: Mapped[str] = mapped_column(String(50))
+    payload: Mapped[dict] = mapped_column(JSONB, server_default=text("'{}'::jsonb"))
+    deduplication_key: Mapped[str] = mapped_column(String(200), unique=True)
+    state: Mapped[str] = mapped_column(String(20), server_default="pending")
+    attempts: Mapped[int] = mapped_column(Integer, server_default="0")
+    next_attempt_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+    locked_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    sent_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    last_error: Mapped[str | None] = mapped_column(String(500))
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+
+
+__all__ = [
+    "Appointment", "Employee", "Notification", "RequestStatus", "RequestStatusHistory",
+    "Service", "ServiceCategory", "ServiceRequest", "StaffSession", "User",
+]

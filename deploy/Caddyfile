@@ -1,0 +1,10 @@
+{
+    log default {
+        exclude http.log.error
+    }
+}
+
+{$WEB_DOMAIN} {
+    header Strict-Transport-Security "max-age=31536000"
+    reverse_proxy web:8000
+}

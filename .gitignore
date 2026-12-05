@@ -1,0 +1,77 @@
+
+# Python virtual environments
+.venv/
+venv/
+env/
+
+# IDE
+.idea/
+.vscode/
+
+# Python generated files
+__pycache__/
+*.py[cod]
+*.egg-info/
+build/
+dist/
+
+# Environment variables and secrets
+.env
+.env.*
+!.env.example
+!.env.production.example
+
+# Private keys
+*.pem
+*.key
+*.p12
+*.pfx
+id_rsa
+id_ed25519
+
+# Test and analysis caches
+.pytest_cache/
+.ruff_cache/
+.mypy_cache/
+.coverage
+htmlcov/
+
+# Logs
+logs/
+*.log
+
+# Database backups
+backups/
+*.dump
+*.dump.part
+*.sql.gz
+*.sqlite
+*.sqlite3
+
+# Previous development stages
+/archive_sprints/
+/migration_backup/
+
+# Release archives
+/releases/
+/artifacts/
+*.zip
+*.tar
+*.tar.gz
+
+# Temporary and backup files
+*.bak
+*.tmp
+*.old
+*.swp
+*~
+
+# Operating system files
+Thumbs.db
+Desktop.ini
+.DS_Store
+
+# Legacy development files
+/data/
+
+/data/

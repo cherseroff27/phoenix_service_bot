@@ -1,0 +1,16 @@
+**
+!Dockerfile.production
+!pyproject.toml
+!constraints.production.txt
+!alembic.ini
+!app/
+!app/**
+!migrations/
+!migrations/**
+!scripts/
+!scripts/**
+**/__pycache__/
+**/*.pyc
+**/.env*
+**/*.dump
+**/*.zip

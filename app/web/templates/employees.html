@@ -1,0 +1,12 @@
+{% extends 'base.html' %}
+{% block title %}Сотрудники | Феникс{% endblock %}
+{% block content %}
+<div class="heading"><div><h1>Сотрудники</h1><p class="muted">Найдено: {{ total }}</p></div><div class="staff-buttons"><a class="button" href="/employees/new?role=dispatcher">+ Диспетчер</a><a class="button secondary" href="/employees/new?role=executor">+ Исполнитель</a></div></div>
+<form class="panel filters" method="get" action="/employees">
+<label>Поиск<input name="q" value="{{ q }}" placeholder="ФИО, телефон, специализация" maxlength="100"></label>
+<label>Роль<select name="role"><option value="">Все</option>{% for code, name in roles.items() %}<option value="{{ code }}" {% if selected_role == code %}selected{% endif %}>{{ name }}</option>{% endfor %}</select></label>
+<label>Доступ<select name="activity"><option value="">Все</option><option value="active" {% if activity == 'active' %}selected{% endif %}>Активные</option><option value="inactive" {% if activity == 'inactive' %}selected{% endif %}>Отключённые</option></select></label><button>Найти</button>
+</form>
+<div class="request-list">{% for member in rows %}<article class="panel ticket"><div class="ticket-top"><span class="muted">{{ roles[member.role] }}</span><span class="status {% if member.is_active %}completed{% else %}rejected{% endif %}">{{ 'Активен' if member.is_active else 'Отключён' }}</span></div><h2>{{ member.full_name }}</h2><p>{{ member.specialization or 'Специализация не указана' }}</p><p class="muted">{{ member.phone or 'Телефон не указан' }}{% if member.login %} · {{ member.login }}{% endif %}</p><a class="button secondary open" href="/employees/{{ member.id }}">Открыть карточку →</a></article>{% else %}<p class="muted">Сотрудники не найдены.</p>{% endfor %}</div>
+<div class="pagination">{% if page > 1 %}<a class="button secondary" href="{{ previous }}">Назад</a>{% endif %}<span>Страница {{ page }} из {{ pages }}</span>{% if page < pages %}<a class="button secondary" href="{{ following }}">Далее</a>{% endif %}</div>
+{% endblock %}

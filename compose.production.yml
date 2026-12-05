@@ -1,0 +1,149 @@
+name: phoenix_service_production
+
+x-app-env: &app-env
+  APP_ENV: production
+  POSTGRES_HOST: postgres
+  POSTGRES_PORT: '5432'
+  POSTGRES_DB: phoenix_service_db
+  POSTGRES_USER: phoenix_app
+  POSTGRES_PASSWORD: ${PHOENIX_APP_PASSWORD:?Set PHOENIX_APP_PASSWORD}
+  WEB_HOST: 0.0.0.0
+  WEB_PORT: '8000'
+  WEB_DOMAIN: ${WEB_DOMAIN:?Set WEB_DOMAIN}
+  WEB_SECRET_KEY: ${WEB_SECRET_KEY:?Set WEB_SECRET_KEY}
+  BOT_TOKEN: ${BOT_TOKEN:?Set BOT_TOKEN}
+  NOTIFY_URGENT_MINUTES: ${NOTIFY_URGENT_MINUTES:-5}
+  NOTIFY_NORMAL_MINUTES: ${NOTIFY_NORMAL_MINUTES:-15}
+  NOTIFY_REPEAT_MINUTES: ${NOTIFY_REPEAT_MINUTES:-30}
+  NOTIFY_POLL_SECONDS: ${NOTIFY_POLL_SECONDS:-5}
+  NOTIFY_MAX_ATTEMPTS: ${NOTIFY_MAX_ATTEMPTS:-8}
+
+x-logging: &logging
+  driver: json-file
+  options:
+    max-size: '10m'
+    max-file: '3'
+
+x-app: &app
+  image: phoenix-service:local
+  build:
+    context: .
+    dockerfile: Dockerfile.production
+  environment: *app-env
+  init: true
+  restart: unless-stopped
+  stop_grace_period: 35s
+  logging: *logging
+  security_opt:
+    - no-new-privileges:true
+  cap_drop: [ALL]
+  networks: [backend]
+  depends_on:
+    initdb:
+      condition: service_completed_successfully
+    postgres:
+      condition: service_healthy
+
+services:
+  postgres:
+    image: postgres:18
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: phoenix_service_db
+      POSTGRES_USER: postgres
+      POSTGRES_PASSWORD: ${PHOENIX_DB_ADMIN_PASSWORD:?Set PHOENIX_DB_ADMIN_PASSWORD}
+    volumes:
+      - postgres_data:/var/lib/postgresql
+    networks: [backend]
+    logging: *logging
+    healthcheck:
+      test: [CMD-SHELL, 'pg_isready -h 127.0.0.1 -U postgres -d phoenix_service_db']
+      interval: 5s
+      timeout: 5s
+      retries: 20
+      start_period: 10s
+
+  db_setup:
+    image: postgres:18
+    restart: 'no'
+    entrypoint: [psql, -X, -v, ON_ERROR_STOP=1, -f, /setup.sql]
+    environment:
+      PGHOST: postgres
+      PGUSER: postgres
+      PGDATABASE: phoenix_service_db
+      PGPASSWORD: ${PHOENIX_DB_ADMIN_PASSWORD:?Set PHOENIX_DB_ADMIN_PASSWORD}
+      PHOENIX_OWNER_PASSWORD: ${PHOENIX_OWNER_PASSWORD:?Set PHOENIX_OWNER_PASSWORD}
+      PHOENIX_APP_PASSWORD: ${PHOENIX_APP_PASSWORD:?Set PHOENIX_APP_PASSWORD}
+    volumes:
+      - ./deploy/setup_roles.sql:/setup.sql:ro
+    networks: [backend]
+    logging: *logging
+    depends_on:
+      postgres:
+        condition: service_healthy
+
+  initdb:
+    <<: *app
+    restart: 'no'
+    environment:
+      <<: *app-env
+      POSTGRES_USER: phoenix_owner
+      POSTGRES_PASSWORD: ${PHOENIX_OWNER_PASSWORD:?Set PHOENIX_OWNER_PASSWORD}
+    command: [python, -m, app.production, initdb]
+    depends_on:
+      db_setup:
+        condition: service_completed_successfully
+
+  bot:
+    <<: *app
+    command: [python, -m, app.production, bot]
+
+  worker:
+    <<: *app
+    command: [python, -m, app.production, worker]
+
+  web:
+    <<: *app
+    command: [python, -m, app.production, web]
+    networks:
+      backend:
+      frontend:
+        ipv4_address: 172.30.96.3
+    healthcheck:
+      test: [CMD, python, -m, app.production, health]
+      interval: 30s
+      timeout: 8s
+      retries: 3
+      start_period: 15s
+
+  caddy:
+    image: caddy:2
+    restart: unless-stopped
+    environment:
+      WEB_DOMAIN: ${WEB_DOMAIN:?Set WEB_DOMAIN}
+    ports:
+      - '80:80'
+      - '443:443'
+    volumes:
+      - ./deploy/Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy_data:/data
+      - caddy_config:/config
+    networks:
+      frontend:
+        ipv4_address: 172.30.96.2
+    depends_on:
+      web:
+        condition: service_healthy
+    logging: *logging
+
+networks:
+  backend:
+  frontend:
+    ipam:
+      config:
+        - subnet: 172.30.96.0/28
+
+volumes:
+  postgres_data:
+  caddy_data:
+  caddy_config:
