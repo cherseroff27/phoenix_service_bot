@@ -1,0 +1,41 @@
+{% extends 'base.html' %}
+{% block title %}Порядок каталога | Феникс{% endblock %}
+{% block content %}
+<a class="back" href="/catalog{% if kind == 'service' %}?category_id={{ category_id }}{% endif %}">← Каталог</a>
+<div class="heading"><div><p class="eyebrow">Каталог / Порядок отображения</p><h1>{{ 'Порядок категорий' if kind == 'category' else 'Порядок услуг' }}</h1>{% if category %}<p class="muted">{{ category.name }}{% if not category.is_active %} · категория отключена{% endif %}</p>{% endif %}</div></div>
+{% if error %}<p class="error" role="alert">{{ error }} Показан актуальный список.</p>{% endif %}
+{% if saved %}<p class="success" role="status">Порядок сохранён. Клиенты увидят его при следующем открытии каталога.</p>{% endif %}
+<section class="panel order-navigation"><h2>Выберите список</h2><div class="staff-buttons"><a class="button {{ '' if kind == 'category' else 'secondary' }}" href="/catalog/order" {% if kind == 'category' %}aria-current="page"{% endif %}>Категории</a>{% for c in categories %}<a class="button {{ '' if category_id == c.id else 'secondary' }}" href="/catalog/order?kind=service&amp;category_id={{ c.id }}" {% if category_id == c.id %}aria-current="page"{% endif %}>{{ c.name }}</a>{% endfor %}</div></section>
+{% if items %}
+<form method="post" action="/catalog/order" id="order-form" data-page-size="{{ page_size }}" data-parent-active="{{ 'yes' if not category or category.is_active else 'no' }}">
+  <input type="hidden" name="csrf" value="{{ csrf }}">
+  <input type="hidden" name="kind" value="{{ kind }}">
+  <input type="hidden" name="category_id" value="{{ category_id }}">
+  <input type="hidden" name="expected_version" value="{{ order_version }}">
+  <input type="hidden" name="raw_order" id="raw-order" value="{{ items|map(attribute='id')|join(',') }}">
+  <div class="order-layout">
+    <section class="panel"><h2>Редактор порядка</h2><p class="muted small">Перетаскивайте за ручку или используйте кнопки. Отключённые элементы сохраняют место в списке.</p>
+      <noscript><p class="error">Для редактора необходимо включить JavaScript.</p></noscript>
+      <ol class="order-list" id="order-list">
+      {% for item in items %}<li class="order-item" data-id="{{ item.id }}" data-active="{{ 'yes' if item.is_active else 'no' }}">
+        <span class="drag-handle" aria-hidden="true" title="Перетащить">⠿</span><span class="order-position">{{ loop.index }}</span>
+        <div class="order-text"><a class="order-name" href="/catalog/{{ kind }}/{{ item.id }}">{{ item.name }}</a>{% if not item.is_active %}<span class="muted small">Отключено</span>{% endif %}</div>
+        <div class="order-controls" aria-label="Перемещение: {{ item.name }}">
+          <button type="button" class="secondary" data-move="first" aria-label="В начало: {{ item.name }}" title="В начало" disabled>⇈</button>
+          <button type="button" class="secondary" data-move="up" aria-label="Выше: {{ item.name }}" title="Выше" disabled>↑</button>
+          <button type="button" class="secondary" data-move="down" aria-label="Ниже: {{ item.name }}" title="Ниже" disabled>↓</button>
+          <button type="button" class="secondary" data-move="last" aria-label="В конец: {{ item.name }}" title="В конец" disabled>⇊</button>
+        </div></li>{% endfor %}
+      </ol>
+      <p class="muted small" id="order-status" role="status" aria-live="polite">Порядок не изменён.</p>
+      <div class="staff-buttons"><button id="order-save" type="submit" disabled>Сохранить порядок</button><button type="button" class="secondary" id="order-reset" disabled>Отменить изменения</button></div>
+    </section>
+    <aside class="panel order-preview"><h2>Предпросмотр Telegram</h2><p class="muted small">Видимые клиенту позиции, включая разбивку на страницы по {{ page_size }}.</p>
+      <div class="preview-phone" id="order-preview" aria-label="Предпросмотр каталога"></div>
+      <p class="muted small">Предпросмотр порядка, не точная копия оформления Telegram.</p>
+    </aside>
+  </div>
+</form>
+{% else %}<section class="panel empty-state"><h2>Список пока пуст</h2><p class="muted">Добавьте элементы в каталог, чтобы управлять порядком.</p><a class="button" href="/catalog/{{ kind }}/new">Добавить {{ 'категорию' if kind == 'category' else 'услугу' }}</a></section>{% endif %}
+{% endblock %}
+{% block scripts %}<script src="{{ url_for('static', path='catalog-order.js') }}" defer></script>{% endblock %}

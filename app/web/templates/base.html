@@ -1,4 +1,41 @@
-<!doctype html><html lang="ru"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>{% block title %}Феникс | Диспетчерская{% endblock %}</title><link rel="stylesheet" href="{{ url_for('static', path='style.css') }}"></head><body>
-<header><div class="head"><a class="brand" href="/requests"><span class="brandmark">Ф</span><span>ФЕНИКС <small>Диспетчерская</small></span></a>{% if employee %}<div class="account"><span>{{ employee.full_name }}</span><form action="/logout" method="post"><input type="hidden" name="csrf" value="{{ csrf }}"><button class="secondary" type="submit">Выйти</button></form></div>{% endif %}</div></header>
-{% if employee %}<nav class="staff-nav" aria-label="Разделы"><a href="/requests" {% if request.url.path.startswith('/requests') %}aria-current="page"{% endif %}>Заявки</a><a href="/schedule" {% if request.url.path.startswith('/schedule') %}aria-current="page"{% endif %}>Расписание</a>{% if employee.role == 'admin' %}<a href="/employees" {% if request.url.path.startswith('/employees') %}aria-current="page"{% endif %}>Сотрудники</a><a href="/catalog" {% if request.url.path.startswith('/catalog') %}aria-current="page"{% endif %}>Каталог</a>{% endif %}<a href="/clients" {% if request.url.path.startswith('/clients') %}aria-current="page"{% endif %}>Клиенты</a></nav>{% endif %}
-<main>{% block content %}{% endblock %}</main><footer>Феникс · локальная версия MVP</footer></body></html>
+<!doctype html>
+<html lang="ru">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>{% block title %}Феникс | Диспетчерская{% endblock %}</title>
+  <link rel="stylesheet" href="{{ url_for('static', path='style.css') }}">
+  {% block head %}{% endblock %}
+</head>
+<body class="{{ 'staff-layout' if employee else 'guest-layout' }}">
+<a class="skip-link" href="#workspace">К содержанию</a>
+<header class="app-header">
+  <div class="head">
+    <a class="brand" href="/requests"><span class="brandmark" aria-hidden="true">Ф</span><span>ФЕНИКС <small>Управление сервисом</small></span></a>
+    {% if employee %}
+    <div class="account"><span>{{ employee.full_name }}<small>{{ 'Администратор' if employee.role == 'admin' else 'Диспетчер' }}</small></span>
+      <form action="/logout" method="post"><input type="hidden" name="csrf" value="{{ csrf }}"><button class="secondary" type="submit">Выйти</button></form>
+    </div>
+    {% endif %}
+  </div>
+</header>
+{% if employee %}
+<aside class="app-sidebar">
+  <nav class="staff-nav" aria-label="Разделы">
+    <p class="nav-label">Рабочее пространство</p>
+    <a href="/requests" {% if request.url.path.startswith('/requests') %}aria-current="page"{% endif %}>Заявки</a>
+    <a href="/schedule" {% if request.url.path.startswith('/schedule') %}aria-current="page"{% endif %}>Расписание</a>
+    <a href="/clients" {% if request.url.path.startswith('/clients') %}aria-current="page"{% endif %}>Клиенты</a>
+    {% if employee.role == 'admin' %}
+    <p class="nav-label">Управление</p>
+    <a href="/catalog" {% if request.url.path.startswith('/catalog') %}aria-current="page"{% endif %}>Каталог услуг</a>
+    <a href="/employees" {% if request.url.path.startswith('/employees') %}aria-current="page"{% endif %}>Сотрудники</a>
+    {% endif %}
+  </nav>
+</aside>
+{% endif %}
+<main id="workspace" tabindex="-1">{% block content %}{% endblock %}</main>
+<footer>Феникс Сервис · Рабочая панель</footer>
+{% block scripts %}{% endblock %}
+</body>
+</html>

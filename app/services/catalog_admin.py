@@ -1,4 +1,6 @@
 """Catalogue maintenance and read-only client directory."""
+import hashlib
+import json
 from uuid import uuid4
 
 from sqlalchemy import func, or_, select
@@ -37,7 +39,7 @@ def clean_fields(kind, *, name, active, sort_order, description='', price='', pr
 
 
 async def list_categories(session):
-    return (await session.scalars(select(ServiceCategory).order_by(ServiceCategory.sort_order, ServiceCategory.id))).all()
+    return (await session.scalars(select(ServiceCategory).order_by(ServiceCategory.sort_order, ServiceCategory.name, ServiceCategory.id))).all()
 
 
 async def list_services(session, *, category_id=0, search='', page=1):
@@ -46,7 +48,7 @@ async def list_services(session, *, category_id=0, search='', page=1):
         q = q.where(Service.category_id == category_id)
     if search:
         q = q.where(Service.name.icontains(search, autoescape=True))
-    return await paged(session, q, page, ServiceCategory.sort_order, Service.sort_order, Service.id)
+    return await paged(session, q, page, ServiceCategory.sort_order, ServiceCategory.name, ServiceCategory.id, Service.sort_order, Service.name, Service.id)
 
 
 async def paged(session, query, page, *order):
@@ -62,17 +64,99 @@ async def get_item(session, kind, item_id):
     return await session.get(model, item_id)
 
 
-async def save_item(session, *, actor_id, kind, item_id=None, expected_updated_at='', category_id=0, **fields):
-    values = clean_fields(kind, **fields)
+# All catalogue writes take the same transaction-scoped PostgreSQL lock.
+# It also serializes insertion/moves with reordering, including empty scopes.
+CATALOG_LOCK = 0x50484F454E4958
+MAX_ORDER = 999999
+
+
+async def lock_catalog(session, actor_id):
     actor = await session.scalar(select(Employee).where(Employee.id == actor_id).with_for_update().execution_options(populate_existing=True))
     if actor is None or not actor.is_active or actor.role != 'admin':
         raise DirectoryError('Доступ разрешён только администратору.', 403)
+    await session.execute(select(func.pg_advisory_xact_lock(CATALOG_LOCK)))
+
+
+async def ordered_items(session, kind, category_id=0, *, lock=False):
+    if kind == 'category' and category_id == 0:
+        model = ServiceCategory
+        query = select(model)
+    elif kind == 'service' and 0 < category_id <= 2**63-1:
+        model = Service
+        query = select(model).where(model.category_id == category_id)
+    else:
+        raise DirectoryError('Выберите категорию или услуги.', 400)
+    query = query.order_by(model.sort_order, model.name, model.id).execution_options(populate_existing=True)
+    if lock:
+        query = query.with_for_update()
+    return list((await session.scalars(query)).all())
+
+
+def order_version(items, kind, category_id):
+    # Include hidden items and all membership/order changes. IDs remain exact integers.
+    data = [kind, category_id, [[item.id, item.sort_order, item.name, item.is_active,
+             item.updated_at.isoformat()] for item in items]]
+    return hashlib.sha256(json.dumps(data, ensure_ascii=False, separators=(',', ':')).encode()).hexdigest()
+
+
+def parse_order(raw):
+    if not raw or len(raw) > 200000:
+        raise DirectoryError('Некорректный список элементов.')
+    parts = raw.split(',')
+    if len(parts) > 10000 or any(not p.isascii() or not p.isdecimal() or len(p) > 19 or not 0 < int(p) <= 2**63-1 for p in parts):
+        raise DirectoryError('Некорректный список элементов.')
+    ids = [int(p) for p in parts]
+    if len(ids) != len(set(ids)):
+        raise DirectoryError('Элементы не должны повторяться.')
+    return ids
+
+
+async def reorder_items(session, *, actor_id, kind, category_id, expected_version, raw_order):
+    await lock_catalog(session, actor_id)
+    ids = parse_order(raw_order)
+    if not ((kind == 'category' and category_id == 0) or (kind == 'service' and 0 < category_id <= 2**63-1)):
+        raise DirectoryError('Выберите категорию или услуги.')
+    if kind == 'service' and await session.get(ServiceCategory, category_id) is None:
+        raise DirectoryError('Категория не найдена.', 404)
+    items = await ordered_items(session, kind, category_id, lock=True)
+    if order_version(items, kind, category_id) != expected_version:
+        raise DirectoryError('Каталог уже изменён. Проверьте текущий порядок и повторите действие.', 409)
+    by_id = {item.id: item for item in items}
+    if set(ids) != set(by_id):
+        raise DirectoryError('Список должен содержать все элементы выбранного раздела, без посторонних записей.')
+    for position, item_id in enumerate(ids):
+        item = by_id[item_id]
+        if item.sort_order != position:
+            item.sort_order = position
+            item.updated_at = func.clock_timestamp()
+    await session.flush()
+
+
+async def next_order(session, kind, category_id):
+    items = await ordered_items(session, kind, category_id, lock=True)
+    highest = max((item.sort_order for item in items), default=-1)
+    if highest < MAX_ORDER:
+        return max(0, highest + 1)
+    if len(items) > MAX_ORDER:
+        raise DirectoryError('Слишком много элементов в разделе.')
+    for position, item in enumerate(items):
+        if item.sort_order != position:
+            item.sort_order = position
+            item.updated_at = func.clock_timestamp()
+    return len(items)
+
+
+async def save_item(session, *, actor_id, kind, item_id=None, expected_updated_at='', category_id=0, **fields):
+    values = clean_fields(kind, **fields)
+    await lock_catalog(session, actor_id)
     model = ServiceCategory if kind == 'category' else Service
     if kind == 'service':
         if not 0 < category_id <= 2**63-1 or await session.get(ServiceCategory, category_id) is None:
             raise DirectoryError('Выберите существующую категорию.')
         values['category_id'] = category_id
+    scope = category_id if kind == 'service' else 0
     if item_id is None:
+        values['sort_order'] = await next_order(session, kind, scope)
         item = model(code=f'{kind}-{uuid4().hex}', **values)
         session.add(item)
     else:
@@ -81,6 +165,9 @@ async def save_item(session, *, actor_id, kind, item_id=None, expected_updated_a
             raise DirectoryError('Запись не найдена.', 404)
         if item.updated_at.isoformat() != expected_updated_at:
             raise DirectoryError('Карточка уже изменена. Проверьте актуальные данные.', 409)
+        # Ordinary edits (including hide/show) preserve the slot. Moves append.
+        values['sort_order'] = (await next_order(session, kind, scope)
+            if kind == 'service' and item.category_id != category_id else item.sort_order)
         for key, value in values.items():
             setattr(item, key, value)
     await session.flush()

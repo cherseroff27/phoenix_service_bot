@@ -19,7 +19,7 @@ from starlette.middleware.sessions import SessionMiddleware
 from app.config import get_settings
 from app.database.session import create_engine, create_session_factory
 from app.services import dispatch, dispatch_actions, employees, catalog_admin, schedule, notification_links, web_auth
-from app.services.catalog import format_price
+from app.services.catalog import PAGE_SIZE as BOT_CATALOG_PAGE_SIZE, format_price
 from app.services.passwords import MAX_PASSWORD_LENGTH, MIN_PASSWORD_LENGTH, hash_password, verify_password
 from app.services.requests import ENTERPRISE_TZ, local_date, local_datetime_input, request_number
 
@@ -404,6 +404,52 @@ def create_app(secret_key: str, *, session_factory=None, secure_cookie=False) ->
             return render(request, 'catalog.html', employee=actor, categories=categories, rows=rows,
                 total=total, page=page, pages=pages, category_id=category_id, q=q,
                 **page_links('/catalog', page, category_id=category_id, q=q))
+
+    async def render_catalog_order(request, session, actor, kind, category_id, *, error=None, status_code=200):
+        categories = await catalog_admin.list_categories(session)
+        category = next((c for c in categories if c.id == category_id), None)
+        if kind == 'service' and category is None:
+            raise HTTPException(404, 'Категория не найдена.')
+        try:
+            items = await catalog_admin.ordered_items(session, kind, category_id)
+        except catalog_admin.DirectoryError as exc:
+            raise HTTPException(exc.status_code, str(exc)) from exc
+        return render(request, 'catalog_order.html', employee=actor, categories=categories,
+            kind=kind, category_id=category_id, category=category, items=items,
+            order_version=catalog_admin.order_version(items, kind, category_id), page_size=BOT_CATALOG_PAGE_SIZE,
+            saved=request.query_params.get('saved') == '1' and not error,
+            error=error, status_code=status_code)
+
+    @app.get('/catalog/order')
+    async def catalog_order(request: Request, kind: str = 'category', category_id: int = 0):
+        async with app.state.sessions() as session:
+            actor = await staff_actor(request, session)
+            if actor is None:
+                return RedirectResponse('/login', status_code=303)
+            return await render_catalog_order(request, session, actor, kind, category_id)
+
+    @app.post('/catalog/order')
+    async def catalog_order_save(request: Request, csrf: str = Form(...), kind: str = Form(...),
+        category_id: int = Form(0), expected_version: str = Form(...), raw_order: str = Form(...)):
+        async with app.state.sessions() as session:
+            actor = await staff_actor(request, session)
+            if actor is None:
+                return RedirectResponse('/login', status_code=303)
+            check_csrf(request, csrf)
+            try:
+                await catalog_admin.reorder_items(session, actor_id=actor.id, kind=kind,
+                    category_id=category_id, expected_version=expected_version, raw_order=raw_order)
+                await session.commit()
+            except catalog_admin.DirectoryError as exc:
+                await session.rollback()
+                if exc.status_code == 403:
+                    raise HTTPException(403, str(exc)) from exc
+                actor = await staff_actor(request, session)
+                if actor is None:
+                    return RedirectResponse('/login', status_code=303)
+                return await render_catalog_order(request, session, actor, kind, category_id,
+                    error=str(exc), status_code=exc.status_code)
+        return RedirectResponse('/catalog/order?' + urlencode(dict(kind=kind, category_id=category_id, saved=1)), status_code=303)
 
     async def catalog_form(request, session, actor, kind, item_id, *, error=None, status_code=200, values=None):
         if kind not in ('category', 'service'):
