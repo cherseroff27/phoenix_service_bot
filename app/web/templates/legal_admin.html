@@ -1,6 +1,30 @@
 {% extends 'base.html' %}{% block title %}Документы | Феникс{% endblock %}{% block content %}
 <div class="heading"><div><p class="eyebrow">Управление сервисом</p><h1>Документы и соглашения</h1><p class="muted">Шаблоны, реквизиты и опубликованные редакции</p></div><a class="button secondary" href="/legal">Публичные документы</a></div>
+{% if error %}<p class="error" role="alert">{{ error }}</p>{% endif %}
+<section class="panel stack">
+  <h2>Обязательные подтверждения</h2>
+  {% if activation.record %}
+    <p class="success">Обязательные подтверждения включены.</p>
+    <p>Дата включения (UTC): {{ activation.record.activated_at }} · ID администратора: {{ activation.record.activated_by_id }}</p>
+    <p>При включении действовали: <a href="/legal/terms/{{ activation.record.versions.terms.number }}">соглашение №{{ activation.record.versions.terms.number }}</a> и <a href="/legal/privacy/{{ activation.record.versions.privacy.number }}">политика №{{ activation.record.versions.privacy.number }}</a>.</p>
+    <p class="muted">Для новых регистраций, заявок и редактирования профиля проверяются актуальные редакции. Отключение через панель не предусмотрено.</p>
+  {% else %}
+    <p><strong>Режим подготовки.</strong> Регистрация и заявки работают в прежнем порядке. Подтверждения не создаются автоматически.</p>
+    <p>Публикуйте только утверждённые документы. Этот режим не освобождает компанию от соблюдения требований законодательства о персональных данных.</p>
+    {% if activation.ready %}
+      <p>Готовы: <a href="/legal/terms/{{ activation.versions.terms.number }}">соглашение №{{ activation.versions.terms.number }}</a> и <a href="/legal/privacy/{{ activation.versions.privacy.number }}">политика №{{ activation.versions.privacy.number }}</a>.</p>
+      <form method="post" action="/documents/activate" class="stack">
+        <input type="hidden" name="csrf" value="{{ csrf }}">
+        <input type="hidden" name="expected_token" value="{{ activation.token }}">
+        <label><input type="checkbox" name="confirmed" value="yes" required> Документы утверждены руководством, проверены и готовы к обязательному применению. Понимаю, что включение необратимо через веб-панель.</label>
+        <div><button type="submit">Включить обязательные подтверждения</button></div>
+      </form>
+    {% else %}
+      <p class="muted">Для включения сначала опубликуйте пользовательское соглашение и политику обработки данных. Отдельное добровольное согласие не является обязательным условием.</p>
+    {% endif %}
+  {% endif %}
+</section>
 <section class="panel"><div class="section-heading"><h2>Реквизиты компании</h2><a class="button secondary" href="/documents/company">Редактировать</a></div><p>{{ company.company_name }} · ИНН {{ company.inn }}</p><p class="muted">{{ company.address }}</p><p>Изменения реквизитов применяются к черновикам. Опубликованные документы сохраняют исходный текст.</p></section>
 <section class="panel"><h2>Шаблоны документов</h2><p class="muted">Начальные тексты — примеры для согласования руководством. Они не публикуются автоматически.</p><div class="category-grid">{% for kind,title,version in rows %}<article class="category-card"><h3>{{ title }}</h3><p>{% if version %}Опубликована редакция №{{ version.number }}{% else %}Не опубликовано{% endif %}</p><div class="staff-buttons"><a href="/documents/{{ kind }}">Редактировать и история →</a></div></article>{% endfor %}</div></section>
-<section class="panel"><h2>Реестр подтверждений</h2><p>История принятия, ознакомления, отказов и отзывов. Для новой регистрации и новых заявок необходимы опубликованные соглашение и политика; согласие на дополнительные цели добровольно. Ранее созданные заявки остаются доступны.</p><a class="button secondary" href="/documents/events">Открыть реестр</a></section>
+<section class="panel"><h2>Реестр подтверждений</h2><p>История принятия, ознакомления, отказов и отзывов. После включения обязательных подтверждений новая регистрация и новые заявки требуют актуального соглашения и ознакомления с политикой; согласие на дополнительные цели добровольно. Ранее созданные заявки остаются доступны.</p><a class="button secondary" href="/documents/events">Открыть реестр</a></section>
 {% endblock %}

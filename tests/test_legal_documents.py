@@ -82,6 +82,7 @@ def test_legal_web_preview_publish_and_public(web,monkeypatch):
            'token':'abc','draft_revision':1,'company':legal.DEFAULT_COMPANY}
     version=SimpleNamespace(number=1,body=draft['body'],published_at=datetime.now(timezone.utc),content_hash=legal.digest(draft['body']),published_by_id=1)
     monkeypatch.setattr(legal,'company_data',AsyncMock(return_value=(legal.DEFAULT_COMPANY,1)))
+    monkeypatch.setattr(legal,'activation_preview',AsyncMock(return_value={'record':None,'ready':False,'versions':{},'token':'test'}))
     monkeypatch.setattr(legal,'draft_data',AsyncMock(return_value=draft.copy()))
     monkeypatch.setattr(legal,'history',AsyncMock(return_value=[]))
     monkeypatch.setattr(legal,'current_version',AsyncMock(return_value=None))

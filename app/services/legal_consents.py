@@ -38,10 +38,17 @@ async def required_status(session, telegram_id):
     return missing, pending
 
 
+async def gate_status(session, telegram_id):
+    """Preparation mode preserves the existing service; it grants no consent."""
+    if not await legal.enforcement_active(session):
+        return [], None
+    return await required_status(session, telegram_id)
+
+
 async def eligible(session, telegram_id, *, protect_write=False):
     if protect_write:
         await lock(session)
-    missing, pending = await required_status(session, telegram_id)
+    missing, pending = await gate_status(session, telegram_id)
     return not missing and pending is None
 
 

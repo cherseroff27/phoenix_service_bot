@@ -34,15 +34,35 @@ def register_legal_routes(app, templates, render, current_employee, check_csrf):
     def login_redirect():
         return RedirectResponse('/login', status_code=303)
 
+    async def render_documents(request, session, employee, *, error=None, status_code=200):
+        company, _ = await legal.company_data(session)
+        rows = [(kind, title, await legal.current_version(session, kind)) for kind, title in legal.KINDS.items()]
+        return render(request, 'legal_admin.html', employee=employee, company=company, rows=rows,
+                      activation=await legal.activation_preview(session), error=error,
+                      status_code=status_code)
+
     @app.get('/documents')
     async def documents(request: Request):
         async with app.state.sessions() as session:
             employee = await admin(request, session)
             if employee is None:
                 return login_redirect()
-            company, _ = await legal.company_data(session)
-            rows = [(kind, title, await legal.current_version(session, kind)) for kind, title in legal.KINDS.items()]
-            return render(request, 'legal_admin.html', employee=employee, company=company, rows=rows)
+            return await render_documents(request, session, employee)
+
+    @app.post('/documents/activate')
+    async def activate(request: Request, csrf: str=Form(...), expected_token: str=Form(...), confirmed: str=Form('')):
+        async with app.state.sessions() as session:
+            employee = await admin(request, session)
+            if employee is None:
+                return login_redirect()
+            check_csrf(request, csrf)
+            try:
+                await legal.activate_enforcement(session, employee.id, expected_token, confirmed)
+                await session.commit()
+            except legal.LegalError as exc:
+                await session.rollback()
+                return await render_documents(request, session, employee, error=str(exc), status_code=exc.status_code)
+            return RedirectResponse('/documents', status_code=303)
 
     @app.get('/documents/company')
     async def company_page(request: Request):

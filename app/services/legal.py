@@ -95,6 +95,7 @@ DEFAULT_TEMPLATES = {
 }
 MAX_TEMPLATE = 30000
 LEGAL_LOCK = 0x50484F454C4547
+ACTIVATION_KEY = '_enforcement'
 TOKEN = re.compile(r'\{\{([a-z_]+)\}\}')
 
 
@@ -169,7 +170,61 @@ async def lock_admin(session, actor_id):
 
 async def company_data(session):
     row = await session.get(LegalCompany, 1, populate_existing=True)
-    return (dict(row.fields), row.revision) if row else (dict(DEFAULT_COMPANY), 0)
+    return ({key: row.fields[key] for key in FIELDS}, row.revision) if row else (dict(DEFAULT_COMPANY), 0)
+
+
+def activation_record(row):
+    """Reserved metadata is not a template variable or part of company snapshots."""
+    if row is None or ACTIVATION_KEY not in row.fields:
+        return None
+    value = row.fields[ACTIVATION_KEY]
+    if (not isinstance(value, dict) or value.get('active') is not True
+            or not isinstance(value.get('activated_at'), str)
+            or type(value.get('activated_by_id')) is not int
+            or not isinstance(value.get('versions'), dict)
+            or set(value['versions']) != {'terms', 'privacy'}):
+        # A malformed persisted marker must not silently disable enforcement.
+        raise LegalError('Некорректное состояние обязательных подтверждений.', 409)
+    return value
+
+
+async def enforcement_active(session):
+    row = await session.get(LegalCompany, 1, populate_existing=True)
+    return activation_record(row) is not None
+
+
+async def activation_preview(session):
+    row = await session.get(LegalCompany, 1, populate_existing=True)
+    record = activation_record(row)
+    versions = {kind: await current_version(session, kind) for kind in ('terms', 'privacy')}
+    snapshot = {kind: {'id': version.id, 'number': version.number, 'sha256': version.content_hash}
+                for kind, version in versions.items() if version is not None}
+    return dict(record=record, versions=snapshot, ready=len(snapshot)==2,
+                token=digest(json.dumps(snapshot, sort_keys=True)))
+
+
+async def activate_enforcement(session, actor_id, expected_token, confirmed):
+    if confirmed != 'yes':
+        raise LegalError('Подтвердите утверждение документов и включение обязательных подтверждений.')
+    await lock_admin(session, actor_id)
+    preview = await activation_preview(session)
+    if preview['record'] is not None:
+        raise LegalError('Обязательные подтверждения уже включены.', 409)
+    if not preview['ready']:
+        raise LegalError('Сначала опубликуйте пользовательское соглашение и политику.')
+    if expected_token != preview['token']:
+        raise LegalError('Редакции документов изменились. Обновите страницу и проверьте их.', 409)
+    record = dict(active=True, activated_at=datetime.now(timezone.utc).isoformat(),
+                  activated_by_id=actor_id, versions=preview['versions'])
+    row = await session.get(LegalCompany, 1, populate_existing=True)
+    if row is None:
+        session.add(LegalCompany(id=1, fields={**DEFAULT_COMPANY, ACTIVATION_KEY: record},
+                                 revision=1, updated_by_id=actor_id))
+    else:
+        row.fields = {**row.fields, ACTIVATION_KEY: record}
+        row.revision += 1
+        row.updated_by_id = actor_id
+    await session.flush()
 
 
 async def save_company(session, actor_id, values, expected_revision):
@@ -181,6 +236,9 @@ async def save_company(session, actor_id, values, expected_revision):
     if row is None:
         session.add(LegalCompany(id=1, fields=values, revision=1, updated_by_id=actor_id))
     else:
+        record = activation_record(row)
+        if record is not None:
+            values[ACTIVATION_KEY] = record
         row.fields, row.revision, row.updated_by_id = values, row.revision+1, actor_id
     await session.flush()
 

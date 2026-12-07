@@ -28,7 +28,7 @@ async def present(message, state, version, *, continuation='menu', withdraw=Fals
 
 async def require(message, state, session_factory, telegram_id, *, continuation='menu'):
     async with session_factory() as session:
-        missing, pending = await consents.required_status(session, telegram_id)
+        missing, pending = await consents.gate_status(session, telegram_id)
     if not missing and pending is None:
         return True
     await state.clear()

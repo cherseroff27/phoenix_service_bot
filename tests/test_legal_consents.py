@@ -28,6 +28,7 @@ async def test_required_decisions(monkeypatch,terms,privacy,expected):
         return NS(event_type=decision) if decision else None
     monkeypatch.setattr(c,'latest_event',latest)
     monkeypatch.setattr(legal,'current_version',AsyncMock(side_effect=[version('terms',1),version('privacy',2)]))
+    monkeypatch.setattr(legal,'enforcement_active',AsyncMock(return_value=True))
     lock=AsyncMock()
     monkeypatch.setattr(c,'lock',lock)
     assert await c.eligible(None,42,protect_write=True) is expected
@@ -115,6 +116,9 @@ async def test_legal_events_database():
                 return row
             terms,privacy,consent=[await publish(k) for k in ('terms','privacy','consent')]
             tg=10**15+uuid4().int%10**14
+            preview=await legal.activation_preview(session)
+            if preview['record'] is None:
+                await legal.activate_enforcement(session,actor.id,preview['token'],'yes')
             assert not await c.eligible(session,tg)
             key=uuid4().hex
             assert await c.record(session,tg,terms.id,'accept',key)
