@@ -15,3 +15,6 @@ body.staff-layout{display:grid;grid-template-columns:224px minmax(0,1fr);grid-te
 .legal-fields{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:16px}.legal-editor-grid{display:grid;grid-template-columns:minmax(0,2fr) minmax(0,1fr);gap:16px;align-items:start}.legal-variables{display:grid;gap:8px}.legal-variable{text-align:left;overflow-wrap:anywhere}.legal-variable small{display:block;color:#526174;font-size:12px}.legal-paper{max-width:900px}.legal-body{line-height:1.7;font-size:16px}.legal-confirm{display:flex;align-items:center;gap:10px}.legal-confirm input{width:22px;height:22px;flex:none}@media(max-width:850px){.legal-editor-grid,.legal-fields{grid-template-columns:1fr}}
 
 .legal-events-table{overflow-x:auto}.legal-events-table table{width:100%;border-collapse:collapse;text-align:left;font-size:14px}.legal-events-table th,.legal-events-table td{padding:12px 10px;vertical-align:top;border-bottom:1px solid var(--line)}.legal-events-table th{color:var(--muted);background:#f4f6f9}.legal-events-table small{overflow-wrap:anywhere;display:block;max-width:200px}
+
+.bulk-choice { display: flex; align-items: center; gap: .5rem; margin: .6rem 0; }
+.bulk-choice input[type="checkbox"] { width: auto; min-width: 1.15rem; height: 1.15rem; flex: none; }

@@ -112,7 +112,7 @@ def test_web_listing_and_detail(web):
     sign_in(client)
     response = client.get('/requests', params={'status': 'new', 'priority': 'urgent', 'q': 'ФН-000042'})
     assert response.status_code == 200 and 'ФН-000042' in response.text
-    assert seen == {'status': 'new', 'priority': 'urgent', 'search': 'ФН-000042', 'page': 1}
+    assert seen == {'status': 'new', 'priority': 'urgent', 'search': 'ФН-000042', 'page': 1, 'archived': False}
     assert response.headers['cache-control'] == 'no-store'
     response = client.get('/requests/42')
     assert response.status_code == 200 and 'История статусов' in response.text
@@ -204,3 +204,69 @@ def test_web_action_conflict(web, monkeypatch):
     assert response.status_code == 409 and 'Заявка уже изменена.' in response.text
     action.call_args.args[0].rollback.assert_awaited_once()
     action.call_args.args[0].commit.assert_not_awaited()
+
+
+def test_archive_listing_and_action_csrf(web, monkeypatch):
+    from app.services import request_archive
+    client, _, seen = web
+    sign_in(client)
+    page = client.get('/requests?archive=1&q=example')
+    assert page.status_code == 200 and 'Архив заявок' in page.text
+    assert seen['archived'] is True and seen['search'] == 'example'
+    action = AsyncMock()
+    monkeypatch.setattr(request_archive, 'change', action)
+    form = {'action': 'archive', 'expected_event': '0', 'csrf': 'bad'}
+    assert client.post('/requests/42/archive', data=form).status_code == 403
+    action.assert_not_awaited()
+    form['csrf'] = csrf(page)
+    assert client.post('/requests/42/archive', data=form).status_code == 303
+    assert action.call_args.kwargs == dict(request_id=42, actor_id=1, expected_event=0, action='archive')
+    action.call_args.args[0].commit.assert_awaited_once()
+
+
+def test_archive_conflict_is_displayed(web, monkeypatch):
+    from app.services import request_archive
+    client, _, _ = web
+    sign_in(client)
+    action = AsyncMock(side_effect=dispatch_actions.DispatchError('Состояние архива изменилось.', 409))
+    monkeypatch.setattr(request_archive, 'change', action)
+    response = client.post('/requests/42/archive', data={'action':'archive', 'expected_event':'0', 'csrf':csrf(client.get('/requests'))})
+    assert response.status_code == 409 and 'Состояние архива изменилось.' in response.text
+    action.call_args.args[0].rollback.assert_awaited_once()
+    action.call_args.args[0].commit.assert_not_awaited()
+
+
+def test_bulk_archive_web_permissions_and_csrf(web, monkeypatch):
+    from app.services import request_archive
+    client, _, seen = web
+    bulk = AsyncMock(return_value=2)
+    monkeypatch.setattr(request_archive, 'bulk_archive', bulk)
+    form = {'csrf': 'bad', 'selected': ['42:0', '43:7'], 'q': 'поиск'}
+    assert client.post('/requests/archive-bulk', data=form).status_code == 303
+    sign_in(client)
+    assert client.post('/requests/archive-bulk', data=form).status_code == 403
+    bulk.assert_not_awaited()
+    tokens = AsyncMock(return_value={42: 0})
+    monkeypatch.setattr(request_archive, 'bulk_tokens', tokens)
+    page = client.get('/requests?q=example')
+    assert 'Массовое архивирование' in page.text and 'value="42:0"' in page.text
+    assert '/static/archive-bulk.js' in page.text
+    assert 'Массовое архивирование' not in client.get('/requests?archive=1').text
+    form['csrf'] = csrf(page)
+    response = client.post('/requests/archive-bulk', data=form)
+    assert response.status_code == 303 and response.headers['location'].startswith('/requests?')
+    assert bulk.call_args.kwargs == {'actor_id': 1, 'selection': ['42:0', '43:7']}
+    bulk.call_args.args[0].commit.assert_awaited_once()
+
+
+def test_bulk_archive_web_conflict(web, monkeypatch):
+    from app.services import request_archive
+    client, _, seen = web
+    sign_in(client)
+    bulk = AsyncMock(side_effect=dispatch_actions.DispatchError('Ни одна заявка не архивирована.', 409))
+    monkeypatch.setattr(request_archive, 'bulk_archive', bulk)
+    response = client.post('/requests/archive-bulk', data={'csrf': csrf(client.get('/requests')), 'selected': '42:0', 'q': 'example'})
+    assert response.status_code == 409 and 'Ни одна заявка не архивирована.' in response.text
+    bulk.call_args.args[0].rollback.assert_awaited_once()
+    bulk.call_args.args[0].commit.assert_not_awaited()
+    assert seen['search'] == 'example'

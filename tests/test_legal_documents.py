@@ -151,7 +151,7 @@ def test_real_legal_migration_graph():
     from pathlib import Path
     from scripts.rehearse_migration import migration_path
     config=Path(__file__).resolve().parents[1]/'alembic.ini'
-    assert migration_path(config,'20261205_02','20261207_01')==['20261207_01']
+    assert migration_path(config,'20261205_02','20261207_02')==['20261207_01','20261207_02']
 
 
 async def test_publication_snapshot_uses_server_data(monkeypatch):
@@ -218,3 +218,34 @@ def test_legal_error_after_rollback(web, monkeypatch, operation, status, message
     assert 'href="/documents"' in response.text
     if operation == 'draft':
         assert 'Несохранённый текст' in response.text
+
+
+@pytest.mark.parametrize('role, signed_in, revoked, show_admin', [
+    ('admin', False, False, False),
+    ('admin', True, False, True),
+    ('dispatcher', True, False, False),
+    ('admin', True, True, False),
+])
+def test_public_legal_navigation(web, monkeypatch, role, signed_in, revoked, show_admin):
+    client, actor, _ = web
+    actor.role = role
+    version = SimpleNamespace(number=1, body='Public text', published_at=datetime.now(timezone.utc),
+                              content_hash='a'*64)
+    monkeypatch.setattr(legal, 'current_version', AsyncMock(return_value=version))
+    monkeypatch.setattr(legal, 'version_by_number', AsyncMock(return_value=version))
+    if signed_in:
+        assert sign_in(client).status_code == 303
+    if revoked:
+        actor.is_active = False
+    for path in ('/legal', '/legal/terms', '/legal/terms/1'):
+        response = client.get(path)
+        assert response.status_code == 200
+        assert ('href="/documents"' in response.text) is show_admin
+        assert ('← Все документы' in response.text) is (path != '/legal')
+        assert 'name="csrf"' not in response.text
+        assert response.headers['cache-control'] == 'no-store'
+    expected = 200 if show_admin else 403 if signed_in and not revoked else 303
+    if show_admin:
+        monkeypatch.setattr(legal, 'company_data', AsyncMock(return_value=(legal.DEFAULT_COMPANY, 1)))
+        monkeypatch.setattr(legal, 'activation_preview', AsyncMock(return_value={'record':None,'ready':False,'versions':{},'token':'test'}))
+    assert client.get('/documents').status_code == expected

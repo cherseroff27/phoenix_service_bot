@@ -172,7 +172,7 @@ async def legal_decision(query: CallbackQuery, state: FSMContext, session_factor
                 await show_main(query.message)
     elif prompt['continuation'] == 'order':
         if await legal_flow.require(query.message, state, session_factory, query.from_user.id, continuation='order'):
-            await query.message.answer('Документы подтверждены. Повторно выберите услугу.', reply_markup=kb.main_keyboard())
+            await query.message.answer('Документы подтверждены. Повторно выберите услугу в каталоге или вернитесь к заказу в истории заявок.', reply_markup=kb.main_keyboard())
     elif prompt['continuation'] == 'edit':
         if await legal_flow.require(query.message, state, session_factory, query.from_user.id, continuation='edit'):
             await begin_registration(query.message, state, editing=True)

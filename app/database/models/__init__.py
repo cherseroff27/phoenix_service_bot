@@ -193,7 +193,7 @@ class Notification(Base):
 __all__ = [
     "Appointment", "Employee", "Notification", "RequestStatus", "RequestStatusHistory",
     "Service", "ServiceCategory", "ServiceRequest", "StaffSession", "User",
-    "LegalCompany", "LegalDraft", "LegalVersion", "LegalEvent",
+    "LegalCompany", "LegalDraft", "LegalVersion", "LegalEvent", "RequestArchiveEvent",
 ]
 
 
@@ -244,4 +244,17 @@ class LegalEvent(Base):
     event_type: Mapped[str] = mapped_column(String(20))
     method: Mapped[str] = mapped_column(String(30))
     idempotency_key: Mapped[str] = mapped_column(String(128), unique=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+
+
+class RequestArchiveEvent(Base):
+    __tablename__ = 'request_archive_events'
+    __table_args__ = (
+        CheckConstraint("action IN ('archive', 'restore')", name='action'),
+        Index('ix_request_archive_events_request_id_id', 'request_id', 'id'),
+    )
+    id: Mapped[int] = mapped_column(BigInteger, primary_key=True)
+    request_id: Mapped[int] = mapped_column(ForeignKey('requests.id', ondelete='RESTRICT'))
+    actor_id: Mapped[int] = mapped_column(ForeignKey('employees.id', ondelete='RESTRICT'))
+    action: Mapped[str] = mapped_column(String(12))
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())

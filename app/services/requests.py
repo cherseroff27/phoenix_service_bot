@@ -21,6 +21,14 @@ class RequestError(ValueError):
     """An expected, safe-to-display business error."""
 
 
+class CatalogChanged(RequestError):
+    """The user must review the current catalogue before creating a request."""
+
+
+def catalog_snapshot(service):
+    return (service.name, service.price, service.price_unit)
+
+
 def validate_comment(value: str) -> str:
     value = value.strip()
     if not 1 <= len(value) <= 2000 or '\x00' in value:
@@ -30,7 +38,7 @@ def validate_comment(value: str) -> str:
 
 async def create_request(session: AsyncSession, *, telegram_id: int,
                          service_id: int, priority: str, comment: str,
-                         idempotency_key: UUID) -> ServiceRequest:
+                         idempotency_key: UUID, expected_catalog=None) -> ServiceRequest:
     if priority not in PRIORITY_NAMES:
         raise RequestError('Выберите приоритет заново.')
     comment = validate_comment(comment)
@@ -54,9 +62,11 @@ async def create_request(session: AsyncSession, *, telegram_id: int,
         ServiceCategory, ServiceCategory.id == Service.category_id
     ).where(Service.id == service_id, Service.is_active.is_(True),
             ServiceCategory.is_active.is_(True)).with_for_update(
-                read=True, of=(Service, ServiceCategory)))
+                read=True, of=(Service, ServiceCategory)).execution_options(populate_existing=True))
     if service is None:
         raise RequestError('Услуга больше недоступна. Выберите другую услугу.')
+    if expected_catalog is not None and catalog_snapshot(service) != expected_catalog:
+        raise CatalogChanged('Условия услуги изменились. Проверьте актуальную стоимость и подтвердите заявку заново.')
     status = await session.scalar(select(RequestStatus).where(
         RequestStatus.is_initial.is_(True)))
     if status is None:
@@ -96,8 +106,8 @@ def own_requests(telegram_id: int):
             .where(User.telegram_id == telegram_id, User.is_active.is_(True)))
 
 
-async def list_requests(session: AsyncSession, telegram_id: int, page: int = 0):
-    base = own_requests(telegram_id)
+async def list_requests(session: AsyncSession, telegram_id: int, page: int = 0, *, history: bool = False):
+    base = own_requests(telegram_id).where(RequestStatus.is_terminal.is_(history))
     total = await session.scalar(select(func.count()).select_from(base.subquery()))
     pages = max(1, (total + PAGE_SIZE - 1) // PAGE_SIZE)
     page = max(0, min(page, pages - 1))
@@ -109,6 +119,19 @@ async def list_requests(session: AsyncSession, telegram_id: int, page: int = 0):
 async def get_request(session: AsyncSession, telegram_id: int, request_id: int):
     return (await session.execute(own_requests(telegram_id).where(
         ServiceRequest.id == request_id))).one_or_none()
+
+
+async def repeat_service(session, telegram_id: int, request_id: int):
+    """Resolve an owned terminal request to its live, visible service."""
+    source_id = await session.scalar(own_requests(telegram_id).with_only_columns(ServiceRequest.service_id)
+        .where(ServiceRequest.id == request_id, RequestStatus.is_terminal.is_(True)))
+    if source_id is None:
+        raise RequestError('Заявка не найдена или недоступна для повторного заказа.')
+    from app.services.catalog import get_service
+    service = await get_service(session, source_id)
+    if service is None:
+        raise RequestError('Услуга больше недоступна. Выберите другую услугу в каталоге.')
+    return service
 
 
 def request_number(request_id: int) -> str:

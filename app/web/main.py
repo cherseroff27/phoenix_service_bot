@@ -18,7 +18,7 @@ from starlette.middleware.sessions import SessionMiddleware
 
 from app.config import get_settings
 from app.database.session import create_engine, create_session_factory
-from app.services import dispatch, dispatch_actions, employees, catalog_admin, schedule, notification_links, web_auth
+from app.services import dispatch, dispatch_actions, employees, catalog_admin, schedule, notification_links, web_auth, request_archive
 from app.services.catalog import PAGE_SIZE as BOT_CATALOG_PAGE_SIZE, format_price
 from app.services.passwords import MAX_PASSWORD_LENGTH, MIN_PASSWORD_LENGTH, hash_password, verify_password
 from app.services.requests import ENTERPRISE_TZ, local_date, local_datetime_input, request_number
@@ -149,22 +149,49 @@ def create_app(secret_key: str, *, session_factory=None, secure_cookie=False) ->
         request.session.clear()
         return RedirectResponse('/login', status_code=303)
 
+    async def render_requests(request, session, employee, *, status='', priority='', q='', page=1, archive=False,
+                              error=None, status_code=200):
+        statuses = await dispatch.list_statuses(session)
+        status = status if status in {s.code for s in statuses} else ''
+        priority = priority if priority in ('urgent', 'normal') else ''
+        q = q.strip()[:100]
+        rows, total, page, pages = await dispatch.list_dispatch_requests(session, status=status, priority=priority, search=q, page=page, archived=archive)
+        tokens = {} if archive else await request_archive.bulk_tokens(session, rows, statuses, employee)
+        def page_url(n):
+            return '/requests?' + urlencode(dict(status=status, priority=priority, q=q, page=n, archive=int(archive)))
+        return render(request, 'requests.html', employee=employee, rows=rows, statuses=statuses,
+                      selected_status=status, selected_priority=priority, q=q, total=total, archive=archive,
+                      page=page, pages=pages, previous=page_url(page-1), following=page_url(page+1),
+                      bulk_tokens=tokens, error=error, status_code=status_code)
+
     @app.get('/requests')
-    async def requests_page(request: Request, status: str = '', priority: str = '', q: str = '', page: int = 1):
+    async def requests_page(request: Request, status: str = '', priority: str = '', q: str = '', page: int = 1, archive: bool = False):
         async with app.state.sessions() as session:
             employee = await current_employee(request, session)
             if employee is None:
                 return RedirectResponse('/login', status_code=303)
-            statuses = await dispatch.list_statuses(session)
-            status = status if status in {s.code for s in statuses} else ''
-            priority = priority if priority in ('urgent', 'normal') else ''
-            q = q.strip()[:100]
-            rows, total, page, pages = await dispatch.list_dispatch_requests(session, status=status, priority=priority, search=q, page=page)
-            def page_url(n):
-                return '/requests?' + urlencode(dict(status=status, priority=priority, q=q, page=n))
-            return render(request, 'requests.html', employee=employee, rows=rows, statuses=statuses,
-                          selected_status=status, selected_priority=priority, q=q, total=total,
-                          page=page, pages=pages, previous=page_url(page-1), following=page_url(page+1))
+            return await render_requests(request, session, employee, status=status, priority=priority, q=q, page=page, archive=archive)
+
+    @app.post('/requests/archive-bulk')
+    async def archive_bulk(request: Request, csrf: str = Form(...), status: str = Form(''),
+                           priority: str = Form(''), q: str = Form(''), page: int = Form(1)):
+        async with app.state.sessions() as session:
+            employee = await current_employee(request, session)
+            if employee is None:
+                return RedirectResponse('/login', status_code=303)
+            check_csrf(request, csrf)
+            try:
+                form = await request.form()
+                await request_archive.bulk_archive(session, actor_id=employee.id, selection=form.getlist('selected'))
+                await session.commit()
+            except dispatch_actions.DispatchError as exc:
+                await session.rollback()
+                employee = await current_employee(request, session)
+                if employee is None:
+                    return RedirectResponse('/login', status_code=303)
+                return await render_requests(request, session, employee, status=status, priority=priority, q=q,
+                                             page=page, error=str(exc), status_code=exc.status_code)
+        return RedirectResponse('/requests?' + urlencode(dict(status=status[:50], priority=priority[:20], q=q[:100], page=max(1, page))), status_code=303)
 
     async def render_detail(request, session, employee, request_id, *, error=None, status_code=200):
         row, history = await dispatch.request_detail(session, request_id)
@@ -172,7 +199,11 @@ def create_app(secret_key: str, *, session_factory=None, secure_cookie=False) ->
             raise HTTPException(404, 'Заявка не найдена')
         statuses = await dispatch.list_statuses(session)
         can_take, can_edit, targets = dispatch_actions.allowed_actions(row, employee, statuses)
+        terminal = any(s.code == row[0].status_code and s.is_terminal for s in statuses)
+        archive_history = await request_archive.history(session, request_id) if terminal else []
+        can_archive = terminal and request_archive.can_manage(row[0], employee)
         return render(request, 'detail.html', employee=employee, row=row, history=history,
+                      archive_history=archive_history, can_archive=can_archive,
                       can_take=can_take, can_edit=can_edit, targets=targets,
                       error=error, status_code=status_code, saved=request.query_params.get('saved') == '1')
 
@@ -228,6 +259,31 @@ def create_app(secret_key: str, *, session_factory=None, secure_cookie=False) ->
                     raise HTTPException(404, str(exc)) from exc
                 return await render_detail(request, session, employee, request_id,
                                            error=str(exc), status_code=exc.status_code)
+        return RedirectResponse(f'/requests/{request_id}?saved=1', status_code=303)
+
+    @app.post('/requests/{request_id}/archive')
+    async def archive_action(request: Request, request_id: int, csrf: str = Form(...),
+                             expected_event: int = Form(...), action: str = Form(...)):
+        async with app.state.sessions() as session:
+            employee = await current_employee(request, session)
+            if employee is None:
+                return RedirectResponse('/login', status_code=303)
+            check_csrf(request, csrf)
+            if not 0 < request_id <= 2**63-1:
+                raise HTTPException(404, 'Заявка не найдена')
+            try:
+                await request_archive.change(session, request_id=request_id, actor_id=employee.id,
+                    expected_event=expected_event, action=action)
+                await session.commit()
+            except dispatch_actions.DispatchError as exc:
+                await session.rollback()
+                employee = await current_employee(request, session)
+                if employee is None:
+                    return RedirectResponse('/login', status_code=303)
+                if exc.status_code == 404:
+                    raise HTTPException(404, str(exc)) from exc
+                return await render_detail(request, session, employee, request_id,
+                    error=str(exc), status_code=exc.status_code)
         return RedirectResponse(f'/requests/{request_id}?saved=1', status_code=303)
 
     async def staff_actor(request, session):

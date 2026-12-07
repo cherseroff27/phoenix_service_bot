@@ -131,3 +131,98 @@ async def test_request_history_pagination(example):
     assert [r.id for r, _ in rows] == list(reversed(ids[1:]))
     rows, page, pages = await requests.list_requests(session, user.telegram_id, 99)
     assert (page, pages) == (1, 2) and [r.id for r, _ in rows] == ids[:1]
+
+
+async def test_archive_separate_from_client_history(example):
+    from app.services import request_archive, dispatch, dispatch_actions
+    session, user, other, _, service, employee, _ = example
+    r = await make_request(session, user, service)
+    r.dispatcher_id = employee.id
+    await session.flush()
+    with pytest.raises(dispatch_actions.DispatchError):
+        await request_archive.change(session, request_id=r.id, actor_id=employee.id, expected_event=0, action='archive')
+    r.status_code = 'completed'
+    await session.flush()
+    assert not (await requests.list_requests(session, user.telegram_id))[0]
+    assert (await requests.list_requests(session, user.telegram_id, history=True))[0][0][0].id == r.id
+    assert not (await requests.list_requests(session, other.telegram_id, history=True))[0]
+    search = 'ФН-'+str(r.id)
+    assert (await dispatch.list_dispatch_requests(session, search=search))[1] == 1
+    await request_archive.change(session, request_id=r.id, actor_id=employee.id, expected_event=0, action='archive')
+    assert (await dispatch.list_dispatch_requests(session, search=search))[1] == 0
+    assert any(row[0].id == r.id for row in (await dispatch.list_dispatch_requests(session, search=search, archived=True))[0])
+    events = await request_archive.history(session, r.id)
+    assert events[0][0].action == 'archive'
+    await request_archive.change(session, request_id=r.id, actor_id=employee.id, expected_event=events[0][0].id, action='restore')
+    assert any(row[0].id == r.id for row in (await dispatch.list_dispatch_requests(session, search=search))[0])
+    assert len(await request_archive.history(session, r.id)) == 2
+    assert r.status_code == 'completed'
+    assert (await requests.list_requests(session, user.telegram_id, history=True))[0][0][0].id == r.id
+
+
+async def test_repeat_order_database(example):
+    session, user, other, category, service, _, _ = example
+    old = await make_request(session, user, service)
+    with pytest.raises(requests.RequestError):
+        await requests.repeat_service(session, user.telegram_id, old.id)
+    old.status_code = 'completed'
+    old.address = 'Старый адрес'
+    old.agreed_price = Decimal('3000')
+    old.internal_comment = 'Служебная информация'
+    old.scheduled_at = datetime(2026, 12, 4, tzinfo=timezone.utc)
+    await session.flush()
+    with pytest.raises(requests.RequestError):
+        await requests.repeat_service(session, other.telegram_id, old.id)
+    service.price = Decimal('2000')
+    service.name = 'Текущее название'
+    await session.flush()
+    offer = await requests.repeat_service(session, user.telegram_id, old.id)
+    snapshot = requests.catalog_snapshot(offer)
+    assert snapshot == ('Текущее название', Decimal('2000'), 'час')
+    service.price = Decimal('2300')
+    await session.flush()
+    key = uuid4()
+    args = dict(telegram_id=user.telegram_id, service_id=offer.id, priority='normal', comment='Новая задача', idempotency_key=key)
+    with pytest.raises(requests.CatalogChanged):
+        await requests.create_request(session, **args, expected_catalog=snapshot)
+    assert await session.scalar(select(func.count()).select_from(ServiceRequest).where(ServiceRequest.idempotency_key == key)) == 0
+    new = await requests.create_request(session, **args, expected_catalog=requests.catalog_snapshot(service))
+    assert new.id != old.id and new.status_code == 'new' and old.status_code == 'completed'
+    assert new.catalog_price_snapshot == Decimal('2300') and old.catalog_price_snapshot == Decimal('1250')
+    assert new.service_name_snapshot == 'Текущее название' and new.comment == 'Новая задача'
+    assert new.priority == 'normal' and all(getattr(new, field) is None for field in ('address','agreed_price','scheduled_at','internal_comment','dispatcher_id','rejection_reason'))
+    assert (await requests.create_request(session, **args, expected_catalog=snapshot)).id == new.id
+    service.is_active = False
+    await session.flush()
+    with pytest.raises(requests.RequestError):
+        await requests.repeat_service(session, user.telegram_id, old.id)
+    service.is_active = True
+    category.is_active = False
+    await session.flush()
+    with pytest.raises(requests.RequestError):
+        await requests.repeat_service(session, user.telegram_id, old.id)
+
+
+async def test_bulk_archive_database(example):
+    from app.services import request_archive, dispatch_actions, dispatch
+    session, user, _, _, service, employee, _ = example
+    first, second = [await make_request(session, user, service) for _ in range(2)]
+    first.status_code = 'completed'
+    first.dispatcher_id = employee.id
+    second.dispatcher_id = employee.id
+    await session.flush()
+    ids = [first.id, second.id]
+    selection = [f'{i}:0' for i in ids]
+    with pytest.raises(dispatch_actions.DispatchError):
+        await request_archive.bulk_archive(session, actor_id=employee.id, selection=selection)
+    assert not await request_archive.history(session, ids[0])
+    second.status_code = 'rejected'
+    await session.flush()
+    assert await request_archive.bulk_archive(session, actor_id=employee.id, selection=selection) == 2
+    for i in ids:
+        assert (await request_archive.history(session, i))[0][0].action == 'archive'
+        assert (await dispatch.list_dispatch_requests(session, search=f'ФН-{i}', archived=True))[1] == 1
+    with pytest.raises(dispatch_actions.DispatchError):
+        await request_archive.bulk_archive(session, actor_id=employee.id, selection=selection)
+    for i in ids:
+        assert len(await request_archive.history(session, i)) == 1

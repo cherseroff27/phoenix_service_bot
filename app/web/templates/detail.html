@@ -1,6 +1,8 @@
 {% extends 'base.html' %}
 {% block content %}{% set r,status_name,dispatcher_name = row %}
-<a class="back" href="/requests">← Все заявки</a>
+{% set latest_archive = archive_history[0][0] if archive_history else none %}
+{% set archived = latest_archive and latest_archive.action == "archive" %}
+<a class="back" href="/requests{% if archived %}?archive=1{% endif %}">← {{ "Архив" if archived else "Все заявки" }}</a>
 <div class="heading"><div><h1>{{ r.id|request_number }}</h1><p class="muted">{{ r.created_at|local_date }} · {{ priority_names.get(r.priority,r.priority) }}</p></div><span class="status {{ r.status_code }}">{{ status_name }}</span></div>
 {% if error %}<p class="error" role="alert">{{ error }} Данные в карточке обновлены; проверьте их перед повторной отправкой.</p>{% elif saved %}<p class="success" role="status">Изменения сохранены.</p>{% endif %}
 <div class="detail-grid">
@@ -25,6 +27,9 @@
 <p class="muted small">При смене статуса данные выше также сохраняются. Причина отказа будет доступна для уведомления клиента.</p><button name="action" value="transition" type="submit">Изменить статус</button></div>{% endif %}
 </form>
 {% else %}<p class="muted">Заявка доступна только для просмотра: она завершена либо закреплена за другим диспетчером.</p><h3>Внутренний комментарий</h3><p class="pre">{{ r.internal_comment or '—' }}</p><h3>Причина отказа</h3><p class="pre">{{ r.rejection_reason or '—' }}</p>{% endif %}</section></div>
+{% if can_archive or archive_history %}<section class="panel"><h2>Архивирование</h2><p>{{ 'В архиве' if archived else 'В рабочем списке' }}. Статус заявки не изменяется.</p>
+{% if can_archive %}<form method="post" action="/requests/{{ r.id }}/archive"><input type="hidden" name="csrf" value="{{ csrf }}"><input type="hidden" name="expected_event" value="{{ latest_archive.id if latest_archive else 0 }}"><button type="submit" name="action" value="{{ 'restore' if archived else 'archive' }}">{{ 'Вернуть в рабочий список' if archived else 'Перенести в архив' }}</button></form>{% endif %}
+{% if archive_history %}<h3>История архивирования</h3>{% for event, actor in archive_history %}<p>{{ event.created_at|local_date }} · {{ actor }} · {{ 'Архивирование' if event.action == 'archive' else 'Восстановление' }}</p>{% endfor %}{% endif %}</section>{% endif %}
 <section class="panel"><h2>Исполнители и расписание</h2><p class="muted">Назначения сотрудников, время и продолжительность работ.</p><a class="button secondary" href="/requests/{{ r.id }}/assignments">Открыть назначения →</a></section>
 <section class="panel"><h2>История статусов</h2>{% for event, name, actor in history %}<div class="history"><strong>{{ name }}</strong><span>{{ event.created_at|local_date }} · {{ actor or 'Система / клиент' }}</span>{% if event.public_comment %}<p class="pre">{{ event.public_comment }}</p>{% endif %}</div>{% else %}<p class="muted">Нет записей.</p>{% endfor %}</section>
 {% endblock %}

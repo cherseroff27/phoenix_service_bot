@@ -2,7 +2,7 @@
 from sqlalchemy import case, func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.database.models import Employee, RequestStatus, RequestStatusHistory, ServiceRequest
+from app.database.models import Employee, RequestArchiveEvent, RequestStatus, RequestStatusHistory, ServiceRequest
 
 WEB_ROLES = ('admin', 'dispatcher')
 PAGE_SIZE = 20
@@ -48,8 +48,11 @@ def request_query(*, status='', priority='', search=''):
     return query
 
 
-async def list_dispatch_requests(session: AsyncSession, *, status='', priority='', search='', page=1):
+async def list_dispatch_requests(session: AsyncSession, *, status='', priority='', search='', page=1, archived=False):
     query = request_query(status=status, priority=priority, search=search)
+    latest = (select(RequestArchiveEvent.action).where(RequestArchiveEvent.request_id == ServiceRequest.id)
+              .order_by(RequestArchiveEvent.id.desc()).limit(1).correlate(ServiceRequest).scalar_subquery())
+    query = query.where(func.coalesce(latest, 'restore') == ('archive' if archived else 'restore'))
     total = await session.scalar(select(func.count()).select_from(query.subquery()))
     pages = max(1, (total + PAGE_SIZE - 1) // PAGE_SIZE)
     page = max(1, min(page, pages))

@@ -177,11 +177,20 @@ def register_legal_routes(app, templates, render, current_employee, check_csrf):
                               draft=draft, error=str(exc), status_code=exc.status_code)
             return RedirectResponse(f'/legal/{kind}/{number}', status_code=303)
 
+    async def public_admin_link(request, session):
+        # Public pages remain public; only a validated admin session gets the
+        # convenience link. The /documents routes still enforce their own RBAC.
+        if not request.session.get('staff_token'):
+            return False
+        employee = await current_employee(request, session)
+        return employee is not None and employee.role == 'admin'
+
     @app.get('/legal')
     async def public_index(request: Request):
         async with app.state.sessions() as session:
             rows = [(kind, title, await legal.current_version(session, kind)) for kind,title in legal.KINDS.items()]
-            return templates.TemplateResponse(request=request, name='legal_public.html', context={'rows':rows, 'version':None, 'title':'Документы сервиса'})
+            return templates.TemplateResponse(request=request, name='legal_public.html', context={'rows':rows, 'version':None, 'title':'Документы сервиса',
+                         'show_admin_link':await public_admin_link(request, session)})
 
     @app.get('/legal/{kind}')
     @app.get('/legal/{kind}/{number}')
@@ -192,4 +201,5 @@ def register_legal_routes(app, templates, render, current_employee, check_csrf):
             if version is None:
                 raise HTTPException(404, 'Опубликованная редакция не найдена.')
             return templates.TemplateResponse(request=request, name='legal_public.html',
-                context={'rows':None, 'version':version, 'title':legal.KINDS[kind]})
+                context={'rows':None, 'version':version, 'title':legal.KINDS[kind],
+                         'show_admin_link':await public_admin_link(request, session)})
