@@ -11,7 +11,7 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from app.bot import keyboards as kb, legal_flow, wizard_screens as ws
 from app.bot.states import Registration
-from app.bot.handlers.catalog import open_catalog, root_view
+from app.bot.handlers.catalog import open_catalog, root_screen
 from app.bot.handlers.requests import show_requests, history_view
 from app.bot import screens, legal_screens
 from app.bot.screen_renderer import edit_view, show_screen, render
@@ -148,7 +148,7 @@ async def navigate_screen(query: CallbackQuery, state: FSMContext, session_facto
             await query.answer('Профиль недоступен. Используйте /start.', show_alert=True)
             return
         if action == screens.Navigation.CATALOG:
-            view = await root_view(session)
+            screen = await root_screen(session)
         elif action == screens.Navigation.REQUESTS:
             view = await history_view(session, query.from_user.id, 0)
         elif action == screens.Navigation.PROFILE:
@@ -156,9 +156,9 @@ async def navigate_screen(query: CallbackQuery, state: FSMContext, session_facto
     await query.answer()
     if action == screens.Navigation.HOME:
         await show_screen(message, screens.HOME, edit=True)
-    elif action in (screens.Navigation.CATALOG, screens.Navigation.REQUESTS):
+    elif action == screens.Navigation.REQUESTS:
         await edit_view(message, *view)
-    elif action == screens.Navigation.PROFILE:
+    elif action in (screens.Navigation.CATALOG, screens.Navigation.PROFILE):
         await show_screen(message, screen, edit=True)
     elif action == screens.Navigation.CONTACT:
         await show_screen(message, screens.CONTACT, edit=True)

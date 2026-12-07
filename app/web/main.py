@@ -708,6 +708,9 @@ def create_app(secret_key: str, *, session_factory=None, secure_cookie=False) ->
                 return render(request, 'urgent_call.html', employee=employee, settings=settings, error=str(exc), saved=False, status_code=400)
         return RedirectResponse('/urgent-call?saved=1', status_code=303)
 
+    from app.web.bot_ui_routes import register_bot_ui_routes
+    register_bot_ui_routes(app, render, current_employee, check_csrf)
+
     from app.web.legal_routes import register_legal_routes
     register_legal_routes(app, templates, render, current_employee, check_csrf)
     return app

@@ -27,15 +27,19 @@ def markup(rows: list[list[InlineKeyboardButton]]) -> InlineKeyboardMarkup:
     return InlineKeyboardMarkup(inline_keyboard=rows)
 
 
+async def root_screen(session: AsyncSession, page: int = 0):
+    return catalog_screens.category_list(await catalog.list_categories(session), page)
+
+
 async def root_view(session: AsyncSession, page: int = 0):
-    return render(catalog_screens.category_list(await catalog.list_categories(session), page))
+    return render(await root_screen(session, page))
 
 
 async def open_catalog(message: Message, session_factory: async_sessionmaker[AsyncSession]):
     # The client handler has already checked registration and activity.
     async with session_factory() as session:
-        text, keyboard = await root_view(session)
-    await message.answer(text, reply_markup=keyboard, parse_mode=None)
+        screen = await root_screen(session)
+    await show_screen(message, screen, remove_keyboard=False)
 
 
 def category_page(categories, category_id):
@@ -84,7 +88,7 @@ async def navigate(query: CallbackQuery, state: FSMContext, session_factory: asy
             return
         if root:
             await query.answer()
-            view = await root_view(session, int(root[1]))
+            screen = await root_screen(session, int(root[1]))
         elif entry and 0 < int(entry[2]) <= 2**63 - 1:
             await query.answer()
             renderer = category_view if entry[1] == 'c' else service_view
@@ -92,7 +96,10 @@ async def navigate(query: CallbackQuery, state: FSMContext, session_factory: asy
         else:
             await query.answer('Кнопка устарела. Откройте каталог заново.', show_alert=True)
             return
-    await edit_view(query.message, *view)
+    if root:
+        await show_screen(query.message, screen, edit=True)
+    else:
+        await edit_view(query.message, *view)
 
 
 @router.error()

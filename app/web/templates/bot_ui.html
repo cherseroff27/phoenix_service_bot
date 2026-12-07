@@ -1,0 +1,22 @@
+{% extends 'base.html' %}
+{% block head %}<link rel="stylesheet" href="{{ url_for('static', path='bot-ui.css') }}">{% endblock %}
+{% block content %}
+<div class="heading"><div><h1>Конструктор Telegram-бота</h1><p class="muted">Реестр экранов · Только черновик</p></div></div>
+{% if error %}<p class="error" role="alert">{{ error }}</p>{% elif saved %}<p class="success" role="status">Черновик сохранён. Работающий бот не изменён.</p>{% endif %}
+<div class="bot-ui-workspace">{% include 'bot_ui_registry.html' %}
+<div class="bot-ui-editor-grid">
+<section class="panel"><h2>Главное меню</h2>
+<p>Версия черновика: {{ draft.revision }} · Схема: {{ draft.config.schema_version }}</p>
+<p>Черновик не влияет на работающий бот до публикации в разделе «Версии оформления». Действия обязательных кнопок неизменны; можно менять только текст и расположение.</p>
+<form class="stack" data-ui-editor data-spec="{{ spec|tojson|forceescape }}" method="post" action="/bot-ui">
+<input type="hidden" name="csrf" value="{{ csrf }}"><input type="hidden" name="revision" value="{{ draft.revision }}">
+<input type="hidden" name="composition" value="{{ (spec.groups[0] if spec.home else spec.groups)|tojson|forceescape }}">
+<label>Текст экрана<textarea name="screen_text" rows="10" maxlength="4096" required>{{ screen.text }}</textarea></label>
+{% set descriptions = {'nav:catalog':'Каталог услуг','nav:requests':'Мои заявки','nav:profile':'Профиль','nav:contact':'Связаться с нами','nav:legal':'Документы'} %}
+{% for action in actions %}<label>{{ descriptions[action.value] }}<input name="{{ action.value.split(':')[1] }}" maxlength="64" required value="{{ labels[action.value] }}"></label>{% endfor %}
+<label>Расположение<select name="layout"><option value="mixed" {% if layout == 'mixed' %}selected{% endif %}>Комбинированное</option><option value="single" {% if layout == 'single' %}selected{% endif %}>Одна кнопка в строке</option><option value="double" {% if layout == 'double' %}selected{% endif %}>Две кнопки в строке</option><option value="custom" {% if layout == 'custom' %}selected{% endif %}>Своя компоновка</option></select></label>
+<section class="bot-ui-layout" data-layout-editor hidden><h3>Компоновка кнопок</h3><p class="muted">Перемещайте кнопки стрелками, разделяйте строки или объединяйте соседние строки. До трёх кнопок в строке.</p><div data-layout-groups></div><button class="secondary" type="button" data-default-layout>Исходная компоновка</button></section>
+<div class="bot-ui-save"><button type="submit">Сохранить черновик</button><button class="secondary" type="reset">Отменить несохранённое</button><small role="status" data-dirty>Нет несохранённых изменений</small></div></form></section>
+{% include 'bot_ui_canvas.html' %}</div></div>
+{% endblock %}
+{% block scripts %}<script src="{{ url_for('static', path='bot-ui.js') }}" defer></script>{% endblock %}

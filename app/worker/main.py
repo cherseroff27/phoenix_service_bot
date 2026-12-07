@@ -14,6 +14,8 @@ from app.database.session import create_engine, create_session_factory
 from app.services.notifications import DeliveryError, NotificationSettings, enqueue_reminders, process_one, recover_notifications
 
 from app.worker.preview import preview_policy
+from app.services.bot_ui_runtime import RuntimeUI
+from app.bot.ui_runtime import use_config
 
 log = logging.getLogger(__name__)
 
@@ -45,6 +47,7 @@ async def main():
             if not await c.scalar(text("SELECT to_regclass('public.notifications') IS NOT NULL")):
                 raise RuntimeError('Missing migrations')
         sessions = create_session_factory(engine)
+        runtime = RuntimeUI(sessions)
         async with Bot(token=token) as bot:
             await bot.get_me()  # Check token before touching notification states.
             log.info('Notification worker started%s', ' (restricted preview)' if preview else '')
@@ -63,7 +66,8 @@ async def main():
                             log.info('Reminders queued: %s', count)
                         next_reminder_scan = clock + 60
                     for _ in range(50):
-                        worked = await process_one(sessions, config, lambda chat, msg: send_message(bot, chat, msg), preview=preview)
+                        with use_config(await runtime.load()):
+                            worked = await process_one(sessions, config, lambda chat, msg: send_message(bot, chat, msg), preview=preview)
                         if not worked:
                             break
                 except TelegramUnauthorizedError:

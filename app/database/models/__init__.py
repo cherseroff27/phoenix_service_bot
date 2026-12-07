@@ -195,7 +195,7 @@ class Notification(Base):
 __all__ = [
     "Appointment", "Employee", "Notification", "RequestStatus", "RequestStatusHistory",
     "Service", "ServiceCategory", "ServiceRequest", "StaffSession", "User",
-    "LegalCompany", "LegalDraft", "LegalVersion", "LegalEvent", "RequestArchiveEvent", "UrgentCallSettings",
+    "LegalCompany", "LegalDraft", "LegalVersion", "LegalEvent", "RequestArchiveEvent", "UrgentCallSettings", "BotUIDraft", "BotUIVersion",
 ]
 
 
@@ -273,3 +273,34 @@ class UrgentCallSettings(Base):
     revision: Mapped[int] = mapped_column(Integer)
     updated_by_id: Mapped[int] = mapped_column(ForeignKey('employees.id', ondelete='RESTRICT'))
     updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now(), onupdate=func.now())
+
+
+class BotUIDraft(Base):
+    """Versioned draft, isolated from the active bot configuration."""
+    __tablename__ = 'bot_ui_drafts'
+    __table_args__ = (CheckConstraint('id = 1', name='singleton'),
+                      CheckConstraint('revision > 0', name='revision_positive'),
+                      CheckConstraint("jsonb_typeof(config) = 'object'", name='config_object'))
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=False)
+    revision: Mapped[int] = mapped_column(Integer)
+    config: Mapped[dict] = mapped_column(JSONB)
+    updated_by_id: Mapped[int] = mapped_column(ForeignKey('employees.id', ondelete='RESTRICT'))
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now(), onupdate=func.now())
+
+
+class BotUIVersion(Base):
+    """Append-only snapshots. Highest committed ID is the selected version."""
+    __tablename__ = 'bot_ui_versions'
+    __table_args__ = (
+        CheckConstraint("jsonb_typeof(config) = 'object'", name='config_object'),
+        CheckConstraint("action IN ('publish', 'restore', 'default')", name='action'),
+        CheckConstraint("(action = 'publish' AND draft_revision IS NOT NULL AND draft_revision >= 0 AND restored_from_id IS NULL) OR (action = 'restore' AND draft_revision IS NULL AND restored_from_id IS NOT NULL) OR (action = 'default' AND draft_revision IS NULL AND restored_from_id IS NULL)", name='source'),
+    )
+    id: Mapped[int] = mapped_column(BigInteger, primary_key=True)
+    config: Mapped[dict] = mapped_column(JSONB)
+    content_hash: Mapped[str] = mapped_column(String(64))
+    action: Mapped[str] = mapped_column(String(12))
+    draft_revision: Mapped[int | None] = mapped_column(Integer)
+    restored_from_id: Mapped[int | None] = mapped_column(ForeignKey('bot_ui_versions.id', ondelete='RESTRICT'))
+    published_by_id: Mapped[int] = mapped_column(ForeignKey('employees.id', ondelete='RESTRICT'))
+    published_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())

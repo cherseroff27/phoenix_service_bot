@@ -1,0 +1,7 @@
+<section class="panel"><h2>Экраны Telegram-бота</h2>
+<p class="muted">Главное меню и {{ registry|length }} дополнительных экранов. Настройки хранятся в одном черновике.</p>
+<p><a href="/bot-ui/simulator">▶ Симулятор сохранённого черновика</a></p>
+<p><a href="/bot-ui/versions">Версии оформления</a></p>
+<p><a href="/bot-ui/notifications">Уведомления</a> · <a href="/bot-ui/media">Медиаматериалы</a></p>
+<div class="bot-ui-registry"><div><h3>Главное меню</h3><a href="/bot-ui" {% if not entry %}aria-current="page"{% endif %}>Главное меню</a></div>
+{% for group in registry|groupby('group') %}<div><h3>{{ group.grouper }}</h3>{% for item in group.list %}<a href="/bot-ui/screens/{{ item.key }}" {% if entry and entry.key == item.key %}aria-current="page"{% endif %}>{{ item.title }}</a>{% endfor %}</div>{% endfor %}</div></section>

@@ -9,7 +9,7 @@ from aiogram.filters import StateFilter
 from aiogram.types import CallbackQuery, ErrorEvent, Message
 
 from app.bot import legal_flow, wizard_screens as ws, account_screens as account
-from app.bot.handlers.catalog import service_view, root_view
+from app.bot.handlers.catalog import service_view, root_screen
 from app.bot.screen_renderer import edit_view, show_screen, render
 from app.bot.screens import HOME
 from app.bot.states import RequestDraft
@@ -93,19 +93,23 @@ async def request_callback(query: CallbackQuery, state: FSMContext, session_fact
         if control[1] == 'back':
             if current != RequestDraft.priority.state:
                 return
+            screen = None
             async with session_factory() as session:
                 if draft.get('repeat'):
                     view = await history_view(session, query.from_user.id, 0, history=True)
                 else:
                     service = await catalog.get_service(session, draft['service_id'])
                     if service is None:
-                        view = await root_view(session)
+                        screen = await root_screen(session)
                     else:
                         items = await catalog.list_services(session, service.category_id)
                         page = next((i // catalog.PAGE_SIZE for i, item in enumerate(items) if item.id == service.id), 0)
                         view = await service_view(session, service.id, page)
             await state.clear()
-            await edit_view(message, *view)
+            if screen is not None:
+                await show_screen(message, screen, edit=True)
+            else:
+                await edit_view(message, *view)
             return
         if current == RequestDraft.priority.state:
             return

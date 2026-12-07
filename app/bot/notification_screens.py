@@ -12,8 +12,10 @@ STATUS_HEADINGS = {
 }
 
 
-def staff_message(r, reminder=False):
+def staff_message(r, reminder=False, *, heading_override=None):
     heading = '⏰ Заявка ожидает обработки' if reminder else '🆕 Новая заявка'
+    if heading_override is not None:
+        heading = heading_override
     fee = getattr(r, 'urgent_call_fee', None)
     lines = ['🔥 Феникс Сервис · Диспетчерская', '',
              f'{heading} № {request_number(r.id)}', '',
@@ -36,13 +38,15 @@ def staff_message(r, reminder=False):
     return prefix + clip(r.comment, budget) + suffix
 
 
-def client_message(r, status_name, event):
+def client_message(r, status_name, event, *, heading_override=None):
     if event == 'request.time_changed':
         heading = '📅 Изменено время оказания услуги'
     elif event == 'request.price_changed':
         heading = '💳 Изменена согласованная стоимость'
     else:
         heading = STATUS_HEADINGS.get(r.status_code, '🔔 Изменён статус заявки')
+    if heading_override is not None:
+        heading = heading_override
     lines = ['🔥 Феникс Сервис', '', f'{heading} № {request_number(r.id)}', '',
              f'Услуга: {one_line(r.service_name_snapshot)}', f'Статус: {one_line(status_name)}',
              '', '📅 Дата и время', 'Согласованное время: ' +

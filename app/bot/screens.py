@@ -1,5 +1,5 @@
 """Typed, transport-independent screen definitions. No business actions or DB access."""
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from enum import StrEnum
 
 
@@ -142,6 +142,8 @@ class Screen:
     key: str
     text: str
     rows: tuple[tuple[Button, ...], ...]
+    # Explicit static text spans; never mark user data or comments.
+    text_slots: tuple[tuple[str, int, int], ...] = field(default=(), compare=False, repr=False)
 
     def __post_init__(self):
         if not self.text.strip() or len(self.text.encode('utf-16-le')) // 2 > 4096:
@@ -160,7 +162,8 @@ HOME = Screen('home', '🔥 Феникс Сервис\n\nПомощь по до�
     (Button('☎ Связаться с нами', Navigation.CONTACT),),
     (Button('📄 Документы', Navigation.LEGAL),),
 ))
-CONTACT = Screen('contact', '☎ Связаться с нами\n\nОставьте заявку через каталог. Диспетчер свяжется с вами по номеру из профиля.\n\nКонтактный номер диспетчерской пока не настроен.', (
+CONTACT_UNSET = 'Контактный номер диспетчерской пока не настроен.'
+CONTACT = Screen('contact', '☎ Связаться с нами\n\nОставьте заявку через каталог. Диспетчер свяжется с вами по номеру из профиля.\n\n' + CONTACT_UNSET, (
     (Button('📋 Каталог услуг', Navigation.CATALOG),), (HOME_BUTTON,),
 ))
 

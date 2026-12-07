@@ -74,13 +74,21 @@ def service_list(category, services, page=0, root_page=0):
 
 
 def service_card(service, category, page=0, root_page=0):
-    head = f'📋 {one_line(category.name)}\n\n{one_line(service.name)}\n\n💳 Стоимость по каталогу\n{one_line(format_price(service.price, service.price_unit))}\n\n📝 Об услуге\n'
-    tail = '\n\n📞 Что дальше?\nОставьте заявку. Диспетчер уточнит задачу, итоговую стоимость и время выполнения работ.'
+    prefix = f'📋 {one_line(category.name)}\n\n{one_line(service.name)}\n\n'
+    price_heading = '💳 Стоимость по каталогу'
+    description_heading = '📝 Об услуге'
+    next_heading = '📞 Что дальше?'
+    middle = '\n' + one_line(format_price(service.price, service.price_unit)) + '\n\n'
+    head = prefix + price_heading + middle + description_heading + '\n'
+    tail = '\n\n' + next_heading + '\nОставьте заявку. Диспетчер уточнит задачу, итоговую стоимость и время выполнения работ.'
     desc = (service.description or '').strip() or 'Подробности уточнит диспетчер.'
     # Preserve price, controls and the important caveat even for very long descriptions.
     text = head + clip(desc, min(3000, 4096 - units(head) - units(tail))) + tail
+    spans = (('price_heading', len(prefix), len(prefix)+len(price_heading)),
+             ('description_heading', len(head)-len(description_heading)-1, len(head)-1),
+             ('next_heading', len(text)-len(tail)+2, len(text)-len(tail)+2+len(next_heading)))
     return Screen('catalog.service', text, (
         (Button('📝 Оставить заявку', action(CatalogTarget.ORDER, service.id)),),
         (Button('‹ К услугам', action(CatalogTarget.CATEGORY, category.id, page)),),
         (root_button(root_page), HOME_BUTTON),
-    ))
+    ), text_slots=spans)

@@ -1,0 +1,14 @@
+{% extends 'base.html' %}
+{% block head %}<link rel="stylesheet" href="{{ url_for('static', path='bot-ui.css') }}">{% endblock %}
+{% block content %}
+<div class="heading"><div><h1>Медиаматериалы</h1><p class="muted">Черновик №{{ draft.revision }} · Только иллюстрации</p></div><a href="/bot-ui">К редактору</a></div>
+{% if error %}<p class="error" role="alert">{{ error }}</p>{% endif %}
+<div class="bot-ui-workspace">{% include 'bot_ui_registry.html' %}<section class="panel stack"><h2>Изображения экранов</h2>
+<p>JPEG, PNG или WebP, до 2 МиБ и 4 мегапикселей. Изображения преобразуются в JPEG до 1280 пикселей по длинной стороне, без метаданных. Не используйте персональные данные клиентов.</p>
+<p>После публикации изображения отправляются в Telegram отдельным сообщением перед текстом экрана. Текст и кнопки остаются отдельными элементами.</p>
+<div class="bot-ui-media-grid">{% for key,title in slots.items() %}<section class="bot-ui-media-slot stack"><h3>{{ title }}</h3>
+{% if key in draft.config.get('media', {}) %}<img class="bot-ui-media-image" src="/bot-ui/media/{{ key }}/{{ draft.revision }}" alt="Иллюстрация: {{ title }}">
+<form method="post" action="/bot-ui/media/{{ key }}"><input type="hidden" name="csrf" value="{{ csrf }}"><input type="hidden" name="revision" value="{{ draft.revision }}"><input type="hidden" name="action" value="remove"><button class="secondary" type="submit">Удалить изображение</button></form>
+{% else %}<p class="muted">Изображение не выбрано.</p>{% endif %}
+<form class="stack" method="post" enctype="multipart/form-data" action="/bot-ui/media/{{ key }}"><input type="hidden" name="csrf" value="{{ csrf }}"><input type="hidden" name="revision" value="{{ draft.revision }}"><input type="hidden" name="action" value="upload"><label>Выбрать изображение<input type="file" name="image" accept="image/jpeg,image/png,image/webp" required></label><button type="submit">Сохранить изображение</button></form></section>{% endfor %}</div></section></div>
+{% endblock %}

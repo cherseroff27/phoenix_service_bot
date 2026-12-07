@@ -60,6 +60,10 @@ def detail_screen(r, name, page, history, *, terminal):
         lines.append('Платный внеочередной вызов: не выбран.')
     lines.append('Согласованная итоговая стоимость: ' + catalog.format_price(r.agreed_price) if r.agreed_price is not None else 'Итоговую стоимость согласует диспетчер.')
     lines += ['', 'Приоритет: ' + requests.PRIORITY_NAMES.get(r.priority, r.priority), '', '📝 Ваш комментарий']
+    # The static headings occupy known positions, not matches in the comment.
+    spans = tuple((slot, sum(len(line)+1 for line in lines[:index]),
+                   sum(len(line)+1 for line in lines[:index])+len(lines[index]))
+                  for slot, index in (('time_heading',5), ('price_heading',9), ('comment_heading',len(lines)-1)))
     head = '\n'.join(lines) + '\n'
     rows = []
     if units(head + r.comment) > 4096:
@@ -71,7 +75,7 @@ def detail_screen(r, name, page, history, *, terminal):
         rows.append((link('🔁 Повторить заказ', T.REPEAT, r.id),))
     rows.append((link('↻ Обновить', T.DETAIL, r.id, page, history),))
     rows.append((back(page, history), HOME_BUTTON))
-    return Screen('requests.detail', text, tuple(rows))
+    return Screen('requests.detail', text, tuple(rows), text_slots=spans)
 
 
 def comment_screen(r, page, history):

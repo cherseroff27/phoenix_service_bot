@@ -10,6 +10,7 @@ from sqlalchemy.dialects.postgresql import insert
 
 from app.database.models import Employee, Notification, RequestStatus, ServiceRequest, User
 from app.bot.notification_screens import staff_message, client_message
+from app.bot.ui_runtime import configured_heading
 
 
 class NotificationSettings(BaseSettings):
@@ -108,7 +109,8 @@ async def message_for(session, n, config, now):
             slot = reminder_slot(r.created_at, now, first, config.repeat_minutes)
             if n.payload != {'slot':slot,'first':first,'repeat':config.repeat_minutes}:
                 return None
-        return staff_message(r, n.event_type == 'request.reminder')
+        reminder = n.event_type == 'request.reminder'
+        return staff_message(r, reminder, heading_override=configured_heading('staff.reminder' if reminder else 'staff.created'))
     if n.event_type not in ('request.status_changed','request.time_changed','request.price_changed'):
         return None
     client = await session.scalar(select(User.id).where(User.id == r.client_id,
@@ -131,7 +133,8 @@ async def message_for(session, n, config, now):
             return None
         if (offered is not None and not offered.is_finite()) or offered != r.agreed_price:
             return None
-    return client_message(r, status.name, n.event_type)
+    key = 'client.' + (n.event_type.split('.')[1] if n.event_type in ('request.time_changed','request.price_changed') else r.status_code)
+    return client_message(r, status.name, n.event_type, heading_override=configured_heading(key))
 
 
 @dataclass(frozen=True)

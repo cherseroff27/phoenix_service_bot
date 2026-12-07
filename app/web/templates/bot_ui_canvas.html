@@ -1,0 +1,8 @@
+<section class="panel bot-ui-canvas" aria-label="Предпросмотр">
+<h2>Предпросмотр</h2><p class="muted" data-preview-state>Сохранённый черновик. Кнопки не выполняют действий.</p>
+<div class="bot-ui-phone"><div class="bot-ui-phone-header"><span aria-hidden="true">Ф</span><div><strong>Феникс Сервис</strong><small>бот · макет</small></div></div>
+{% if media_slot in draft.config.get("media", {}) %}<img class="bot-ui-media-image" src="/bot-ui/media/{{ media_slot }}/{{ draft.revision }}" alt="Иллюстрация экрана">{% endif %}
+<pre class="bot-ui-preview-text" data-preview-text>{{ screen.text }}</pre>
+<div data-preview-rows>{% for row in screen.rows %}<div class="bot-ui-preview-row">{% for b in row %}<span class="bot-ui-preview-button">{{ b.text }}</span>{% endfor %}</div>{% endfor %}</div></div>
+<p class="muted">Вымышленные данные. Внешний вид в Telegram зависит от устройства и темы.</p>
+</section>
