@@ -1,4 +1,4 @@
-"""Conservative Phoenix production updater, schema-preserving releases only.
+"""Conservative Phoenix updater: ordinary releases and explicit additive upgrades.
 
 The existing /opt/phoenix_service remains the infrastructure/backup directory.
 Release sources and state live under releases/. No volume or DB restore operation.
@@ -21,6 +21,8 @@ import zipfile
 
 ROOT = Path('/opt/phoenix_service')
 REVISION = '20261205_02'
+REVISION_ID = re.compile(r'[A-Za-z0-9_]{1,32}\Z', re.ASCII)
+RELEASE_DIR = re.compile(r'v[0-9]+\.[0-9]+\.[0-9]+-[0-9a-f]{12}-[0-9a-f]{8}\Z', re.ASCII)
 LIVE = 'phoenix-service:local'
 SERVICES = ('bot', 'web', 'worker')
 VERSION = re.compile(r'v(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)\Z', re.ASCII)
@@ -33,10 +35,11 @@ REQUIRED = ROOT_FILES | {'app/production.py', 'deploy/Caddyfile', 'deploy/setup_
                         'deploy/phoenix-backup.service', 'deploy/phoenix-backup.timer',
                         'deploy/start_production.sh', 'deploy/update_production.py',
                         'scripts/backup_database.py', 'scripts/prepare_production_env.py', 'migrations/env.py'}
-# These files are used by the already running stack outside the release image.
+# Frozen host infrastructure. The daily backup script stays installed on the host;
+# release backups use the separately uploaded, revision-aware helper.
 FROZEN = {'compose.production.yml', 'deploy/Caddyfile', 'deploy/setup_roles.sql',
           'deploy/phoenix-backup.service', 'deploy/phoenix-backup.timer', 'deploy/start_production.sh',
-          'scripts/backup_database.py', 'scripts/prepare_production_env.py', '.env.production.example'}
+          'scripts/prepare_production_env.py', '.env.production.example'}
 
 
 def allowed(name: str) -> bool:
@@ -90,15 +93,59 @@ def normalized(path: Path) -> bytes:
     return path.read_bytes().replace(b'\r\n', b'\n')
 
 
-def check_frozen(stage: Path, root: Path) -> None:
+def revision_files(base):
+    return {p.relative_to(base).as_posix(): normalized(p) for p in (base/'migrations').rglob('*')
+            if p.is_file() and '__pycache__' not in p.parts and p.suffix in {'.py', '.mako'}}
+
+
+def check_frozen(stage: Path, root: Path, schema_root=None, migration=False) -> None:
     for name in sorted(FROZEN):
         if normalized(stage/name) != normalized(root/name):
             raise RuntimeError(f'Infrastructure change requires separate review: {name}')
-    def revisions(base):
-        return {p.relative_to(base).as_posix(): normalized(p) for p in (base/'migrations').rglob('*')
-                if p.is_file() and '__pycache__' not in p.parts and p.suffix in {'.py', '.mako'}}
-    if revisions(stage) != revisions(root) or normalized(stage/'alembic.ini') != normalized(root/'alembic.ini'):
-        raise RuntimeError('Migration change blocked: this updater only supports unchanged schema')
+    schema_root = schema_root or root
+    existing, candidate = revision_files(schema_root), revision_files(stage)
+    if normalized(stage/'alembic.ini') != normalized(schema_root/'alembic.ini'):
+        raise RuntimeError('Migration change blocked: Alembic configuration changed')
+    if not migration:
+        if existing != candidate:
+            raise RuntimeError('Migration change blocked: use explicit migration mode')
+        return
+    if any(candidate.get(name) != data for name, data in existing.items()):
+        raise RuntimeError('Migration change blocked: existing history changed')
+    added = set(candidate) - set(existing)
+    if len(added) != 1 or any(not re.fullmatch(r'migrations/versions/[A-Za-z0-9_]+\.py', x) for x in added):
+        raise RuntimeError('Exactly one new revision file is allowed per migration release')
+
+
+def exact_revision(value):
+    if not isinstance(value, str) or not REVISION_ID.fullmatch(value):
+        raise RuntimeError('Invalid exact revision')
+    return value
+
+
+def schema_root(folder, state):
+    source = (state or {}).get('schema_source')
+    if source is None:
+        if (state or {}).get('revision', REVISION) != REVISION:
+            raise RuntimeError('Missing recorded schema source')
+        return ROOT
+    if not isinstance(source, str) or not RELEASE_DIR.fullmatch(source):
+        raise RuntimeError('Invalid schema source')
+    path = folder/source
+    if not path.is_dir() or path.is_symlink():
+        raise RuntimeError('Recorded schema source unavailable')
+    return path
+
+
+def state_revision(state):
+    return exact_revision((state or {}).get('revision', REVISION))
+
+
+def save_state(folder, current, previous, expected, source=None):
+    value = {'current': current, 'previous': previous, 'revision': expected}
+    if source is not None:
+        value['schema_source'] = source
+    atomic_json(folder/'state.json', value)
 
 
 def run(*args, capture=False, cwd=None):
@@ -132,8 +179,8 @@ def revision():
                    '-d', 'phoenix_service_db', '-c', 'SELECT version_num FROM alembic_version', capture=True).strip()
 
 
-def require_revision():
-    if revision() != REVISION:
+def require_revision(expected=REVISION):
+    if revision() != exact_revision(expected):
         raise RuntimeError('Unexpected DB revision; no automatic update or rollback')
 
 
@@ -188,8 +235,8 @@ def ready(expected):
             time.sleep(3)
 
 
-def switch(image):
-    require_revision()
+def switch(image, expected=REVISION):
+    require_revision(expected)
     image_id(image)
     compose('stop', *SERVICES)
     run('docker', 'image', 'tag', image, LIVE)
@@ -232,17 +279,22 @@ def locked(folder):
         yield
 
 
-def preflight():
+def preflight(expected=REVISION):
     run('python3', '-m', 'scripts.prepare_production_env', 'check')
     compose('config', '--quiet')
-    require_revision()
+    require_revision(expected)
     health()
     return running_image()
 
 
-def backup():
-    # Known existing script verifies the dump in a scratch DB; no restore into live DB.
-    run('python3', '-m', 'scripts.backup_database', '--production', 'create', '--verify')
+def backup(expected=REVISION):
+    # The client uploads the release-matched verifier alongside this updater.
+    # The installed daily backup unit and its host-side script are not changed.
+    helper = Path(__file__).resolve().with_name('backup_database.py')
+    if not helper.is_file():
+        raise RuntimeError('Release backup verifier missing from upload')
+    run('python3', helper, '--production', '--project-root', ROOT,
+        '--expected-revision', exact_revision(expected), 'create', '--verify')
 
 
 def protect(image, label):
@@ -251,18 +303,19 @@ def protect(image, label):
     return tag
 
 
-def transition(folder, old, target, previous):
-    """Record recovery before touching live containers; never overwrite DB."""
+def transition(folder, old, target, previous, expected=REVISION, source=None):
+    """Same-schema transition. Record recovery before touching live containers."""
     journal = folder/'pending.json'
-    atomic_json(journal, {'old': old, 'target': target, 'previous': previous, 'revision': REVISION})
+    atomic_json(journal, {'old': old, 'target': target, 'previous': previous, 'revision': expected,
+                          'schema_source': source})
     try:
-        switch(target['image'])
-        atomic_json(folder/'state.json', {'current': target, 'previous': old, 'revision': REVISION})
+        switch(target['image'], expected)
+        save_state(folder, target, old, expected, source)
     except (Exception, KeyboardInterrupt):
         print('Switch failed; attempting same-schema recovery.', flush=True)
         try:
-            switch(old['image'])
-            atomic_json(folder/'state.json', {'current': old, 'previous': previous, 'revision': REVISION})
+            switch(old['image'], expected)
+            save_state(folder, old, previous, expected, source)
         except (Exception, KeyboardInterrupt):
             print('RECOVERY NOT CONFIRMED. Run --rollback; pending journal retained.', flush=True)
             raise
@@ -273,11 +326,193 @@ def transition(folder, old, target, previous):
     print('Active version:', target['version'], flush=True)
 
 
-def deploy(folder, archive, checksum):
+def candidate_command(release, candidate, *args):
+    override = release/'check-image.yml'
+    override.write_text('services:\n  initdb:\n    image: '+candidate+'\n', encoding='utf-8')
+    return run('docker', 'compose', '-p', 'phoenix_service_production', '--env-file', '.env.production',
+               '-f', 'compose.production.yml', '-f', override, 'run', '--rm', '--no-deps', '-T', '--pull', 'never',
+               '--entrypoint', 'python', 'initdb', *args)
+
+
+def validate_chain(release, candidate, before, after):
+    # Load the actual candidate's Alembic graph, without applying it.
+    code = ('import sys; from alembic.config import Config; from alembic.script import ScriptDirectory; '
+            's=ScriptDirectory.from_config(Config("alembic.ini")); a,b=sys.argv[1:]; '
+            'r=s.get_revision(b); '
+            'sys.exit(0 if s.get_heads()==[b] and r.revision==b and r.down_revision==a '
+            'and not r.dependencies and s.get_revision(a).revision==a else "Expected one linear revision")')
+    candidate_command(release, candidate, '-c', code, exact_revision(before), exact_revision(after))
+
+
+def live_sql(sql):
+    return compose('exec', '-T', 'postgres', 'psql', '-X', '-v', 'ON_ERROR_STOP=1', '-At', '-U', 'postgres',
+                   '-d', 'phoenix_service_db', '-c', sql, capture=True).strip()
+
+
+def live_columns():
+    return json.loads(live_sql("""SELECT coalesce(json_agg(json_build_array(c.table_name,c.column_name)
+        ORDER BY c.table_name,c.ordinal_position), '[]'::json)
+        FROM information_schema.columns c JOIN information_schema.tables t
+          ON t.table_schema=c.table_schema AND t.table_name=c.table_name
+        WHERE c.table_schema='public' AND t.table_type='BASE TABLE' AND c.table_name <> 'alembic_version'"""))
+
+
+def identifier(value):
+    return '"'+value.replace('"','""')+'"'
+
+
+def live_fingerprint(columns):
+    tables = {}
+    for table, column in columns:
+        tables.setdefault(table, []).append(column)
+    if not tables:
+        raise RuntimeError('No application tables to verify')
+    result = {}
+    for table, cols in tables.items():
+        values = ','.join(identifier(c) for c in cols)
+        sql = ("SELECT count(*) || ':' || encode(sha256(convert_to("
+               "coalesce(string_agg(h,'' ORDER BY h),''),'UTF8')),'hex') FROM ("
+               "SELECT encode(sha256(convert_to(jsonb_build_array("+values+
+               ")::text,'UTF8')),'hex') AS h FROM public."+identifier(table)+") AS row_hashes")
+        value = live_sql(sql)
+        if not re.fullmatch(r'[0-9]+:[0-9a-f]{64}', value):
+            raise RuntimeError('Invalid data fingerprint')
+        result[table] = value
+    return result
+
+
+def require_no_migration_container():
+    active = run('docker', 'ps', '--filter', 'label=com.docker.compose.project=phoenix_service_production',
+                 '--filter', 'label=com.docker.compose.service=initdb', '--format', '{{.ID}}', capture=True).strip()
+    if active:
+        raise RuntimeError('An initdb/migration container is still running; do not switch images')
+
+
+def verify_runtime_permissions():
+    # The owner performs DDL, but ordinary app connections need the new objects.
+    # Do not grant privileges automatically or allow application writes to Alembic.
+    sql = """SELECT (
+        has_schema_privilege('phoenix_app','public','USAGE')
+        AND NOT has_schema_privilege('phoenix_app','public','CREATE')
+        AND has_table_privilege('phoenix_app','public.alembic_version','SELECT')
+        AND NOT has_table_privilege('phoenix_app','public.alembic_version','INSERT')
+        AND NOT has_table_privilege('phoenix_app','public.alembic_version','UPDATE')
+        AND NOT has_table_privilege('phoenix_app','public.alembic_version','DELETE')
+        AND NOT EXISTS (SELECT 1 FROM pg_class c JOIN pg_namespace n ON n.oid=c.relnamespace
+            WHERE n.nspname='public' AND c.relkind IN ('r','p') AND c.relname <> 'alembic_version'
+              AND NOT (has_table_privilege('phoenix_app',c.oid,'SELECT')
+                  AND has_table_privilege('phoenix_app',c.oid,'INSERT')
+                  AND has_table_privilege('phoenix_app',c.oid,'UPDATE')
+                  AND has_table_privilege('phoenix_app',c.oid,'DELETE')))
+        AND NOT EXISTS (SELECT 1 FROM pg_class c JOIN pg_namespace n ON n.oid=c.relnamespace
+            WHERE n.nspname='public' AND c.relkind='S'
+              AND NOT (has_sequence_privilege('phoenix_app',c.oid,'USAGE')
+                  AND has_sequence_privilege('phoenix_app',c.oid,'SELECT'))))"""
+    if live_sql(sql) != 't':
+        raise RuntimeError('Runtime database permissions did not pass validation')
+
+
+def verify_migration(folder, pending):
+    require_revision(pending['after'])
+    source = pending['target']['source']
+    release = schema_root(folder, {'revision': pending['after'], 'schema_source': source})
+    candidate = pending['target']['retained_tag']
+    if image_id(candidate) != pending['target']['image']:
+        raise RuntimeError('Migration candidate image changed')
+    candidate_command(release, candidate, '-m', 'alembic', 'check')
+    verify_runtime_permissions()
+    # Never auto-resume an image after an unexpected data/schema change.
+    columns, snapshot = pending.get('columns'), pending.get('fingerprint')
+    if not columns or not snapshot or not set(map(tuple, columns)) <= set(map(tuple, live_columns())):
+        raise RuntimeError('Migration removed existing columns or has no verified snapshot')
+    if live_fingerprint(columns) != snapshot:
+        raise RuntimeError('Migration changed existing data; manual recovery required')
+    print('Existing application data preserved.', flush=True)
+
+
+def recover_migration(folder, pending):
+    require_no_migration_container()
+    actual = revision()
+    if actual == pending['before']:
+        # Verify the original data and schema if DDL might have started.
+        if pending.get('fingerprint'):
+            columns = pending['columns']
+            if not set(map(tuple, columns)) <= set(map(tuple, live_columns())) or live_fingerprint(columns) != pending['fingerprint']:
+                raise RuntimeError('Source revision retained but existing data changed; manual recovery required')
+            # Old image must see its original schema. If it was already a
+            # compatible rollback image, its Alembic head can be older; use
+            # the schema release that defines the actual source revision.
+            if pending.get('schema_source'):
+                release = schema_root(folder, {'revision': actual, 'schema_source': pending['schema_source']})
+                source_tag = 'phoenix-service:release-'+release.name
+                candidate_command(release, source_tag, '-m', 'alembic', 'check')
+            else:
+                candidate_command(folder/pending['target']['source'], pending['old']['retained_tag'], '-m', 'alembic', 'check')
+        switch(pending['old']['image'], actual)
+        save_state(folder, pending['old'], pending['previous'], actual, pending.get('schema_source'))
+    elif actual == pending['after']:
+        # Only the explicitly reviewed backwards-compatible expansion is accepted.
+        # If new services may have accepted writes, comparing the pre-migration
+        # snapshot would be incorrect. A durable validation marker is required.
+        if not pending.get('validated'):
+            verify_migration(folder, pending)
+        switch(pending['old']['image'], actual)
+        save_state(folder, pending['old'], None, actual, pending['target']['source'])
+    else:
+        raise RuntimeError('Unknown DB revision; no automatic recovery or restore')
+    (folder/'pending.json').unlink()
+    print('Previous application image restored; database was not downgraded.', flush=True)
+
+
+def migration_transition(folder, old, target, previous, before, after, source):
+    journal = folder/'pending.json'
+    pending = {'kind': 'migration', 'old': old, 'target': target, 'previous': previous,
+               'before': before, 'after': after, 'schema_source': source, 'validated': False}
+    atomic_json(journal, pending)
+    try:
+        require_no_migration_container()
+        require_revision(before)
+        compose('stop', *SERVICES)
+        require_revision(before)
+        backup(before)
+        pending['columns'] = live_columns()
+        pending['fingerprint'] = live_fingerprint(pending['columns'])
+        atomic_json(journal, pending)
+        release = folder/target['source']
+        if image_id(target['retained_tag']) != target['image']:
+            raise RuntimeError('Migration candidate image changed')
+        candidate_command(release, target['retained_tag'], '-m', 'alembic', 'upgrade', after)
+        require_no_migration_container()
+        verify_migration(folder, pending)
+        pending['validated'] = True
+        atomic_json(journal, pending)
+        switch(target['image'], after)
+        save_state(folder, target, old, after, target['source'])
+    except (Exception, KeyboardInterrupt):
+        print('Migration release failed; attempting non-destructive recovery.', flush=True)
+        try:
+            recover_migration(folder, pending)
+        except (Exception, KeyboardInterrupt):
+            print('RECOVERY NOT CONFIRMED. Pending journal retained. Do not restore or downgrade automatically.', flush=True)
+            raise
+        raise
+    journal.unlink()
+    print('Active version:', target['version'], flush=True)
+
+
+def deploy(folder, archive, checksum, migration=None):
     if (folder/'pending.json').exists():
         raise RuntimeError('Interrupted update: run rollback before deploying')
-    current = preflight()
     state = read_state(folder)
+    expected = state_revision(state)
+    source = (state or {}).get('schema_source')
+    reference = schema_root(folder, state)
+    if migration is not None:
+        require_no_migration_container()
+        before, after = map(exact_revision, migration)
+        if before != expected or before == after:
+            raise RuntimeError('Requested migration does not match active schema')
+    current = preflight(expected)
     if state and state['current']['image'] != current:
         raise RuntimeError('Recorded version differs from running containers')
     old = state['current'] if state else {'version': 'v1.0.0', 'image': current}
@@ -286,7 +521,7 @@ def deploy(folder, archive, checksum):
         manifest = unpack(archive, checksum, staging)
         if manifest['version'] == old['version']:
             raise RuntimeError('This version is already active; use a new version')
-        check_frozen(staging, ROOT)
+        check_frozen(staging, ROOT, reference, migration is not None)
         release = folder/(manifest['version']+'-'+manifest['commit'][:12]+'-'+uuid.uuid4().hex[:8])
         staging.rename(release)
     finally:
@@ -294,45 +529,52 @@ def deploy(folder, archive, checksum):
             shutil.rmtree(staging)
     candidate = 'phoenix-service:release-'+release.name
     run('docker', 'build', '-t', candidate, '-f', release/'Dockerfile.production', release)
-    expected = image_id(candidate)
-    # Candidate must be schema-compatible; use owner environment from initdb,
-    # but override its command so it cannot migrate or seed the live database.
-    override = release/'check-image.yml'
-    override.write_text('services:\n  initdb:\n    image: '+candidate+'\n', encoding='utf-8')
-    run('docker', 'compose', '-p', 'phoenix_service_production', '--env-file', '.env.production',
-        '-f', 'compose.production.yml', '-f', override, 'run', '--rm', '--no-deps', '-T', '--pull', 'never',
-        '--entrypoint', 'python', 'initdb', '-m', 'alembic', 'check')
-    require_revision()
+    image = image_id(candidate)
+    if migration is None:
+        candidate_command(release, candidate, '-m', 'alembic', 'check')
+    else:
+        validate_chain(release, candidate, before, after)
+    require_revision(expected)
     if running_image() != current:
         raise RuntimeError('Live image changed during build')
-    backup()
+    if migration is None:
+        backup(expected)
     old = {**old, 'retained_tag': protect(current, 'previous')}
-    target = {'version': manifest['version'], 'commit': manifest['commit'], 'image': expected, 'retained_tag': candidate, 'source': release.name}
-    transition(folder, old, target, state.get('previous') if state else None)
+    target = {'version': manifest['version'], 'commit': manifest['commit'], 'image': image,
+              'retained_tag': candidate, 'source': release.name}
+    previous = (state or {}).get('previous')
+    if migration is None:
+        transition(folder, old, target, previous, expected, source)
+    else:
+        migration_transition(folder, old, target, previous, before, after, source)
 
 
 def rollback(folder):
-    require_revision()
     journal = folder/'pending.json'
     if journal.exists():
         pending = json.loads(journal.read_text())
-        # No migration was permitted; recover the known old image even if the new one is half-started.
-        switch(pending['old']['image'])
-        atomic_json(folder/'state.json', {'current': pending['old'], 'previous': pending['previous'], 'revision': REVISION})
+        if pending.get('kind') == 'migration':
+            recover_migration(folder, pending)
+            return
+        expected = exact_revision(pending.get('revision', REVISION))
+        require_revision(expected)
+        switch(pending['old']['image'], expected)
+        save_state(folder, pending['old'], pending['previous'], expected, pending.get('schema_source'))
         journal.unlink()
         print('Interrupted update recovered:', pending['old']['version'])
         return
     state = read_state(folder)
+    expected = state_revision(state)
+    require_revision(expected)
     if not state or not state.get('previous'):
         raise RuntimeError('No previous release recorded')
-    # A rollback must also work if the current bot/web/worker is unhealthy.
     run('python3', '-m', 'scripts.prepare_production_env', 'check')
     compose('config', '--quiet')
     if image_id(LIVE) != state['current']['image']:
         raise RuntimeError('Recorded version differs from active image tag')
     image_id(state['previous']['image'])
-    backup()
-    transition(folder, state['current'], state['previous'], state['previous'])
+    backup(expected)
+    transition(folder, state['current'], state['previous'], state['previous'], expected, state.get('schema_source'))
 
 
 def main():
@@ -341,6 +583,9 @@ def main():
     d = sub.add_parser('deploy')
     d.add_argument('archive', type=Path)
     d.add_argument('checksum')
+    d.add_argument('--migrate-from')
+    d.add_argument('--migrate-to')
+    d.add_argument('--compatible-expansion', action='store_true')
     sub.add_parser('rollback')
     sub.add_parser('status')
     args = parser.parse_args()
@@ -354,7 +599,10 @@ def main():
     folder = ROOT/'releases'
     with locked(folder):
         if args.action == 'deploy':
-            deploy(folder, args.archive, args.checksum)
+            if any((args.migrate_from, args.migrate_to, args.compatible_expansion)) and not all((args.migrate_from, args.migrate_to, args.compatible_expansion)):
+                parser.error('Provide both exact revisions and --compatible-expansion')
+            migration = (args.migrate_from, args.migrate_to) if args.migrate_from else None
+            deploy(folder, args.archive, args.checksum, migration)
         elif args.action == 'rollback':
             rollback(folder)
         else:

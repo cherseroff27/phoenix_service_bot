@@ -8,11 +8,14 @@ from __future__ import annotations
 import argparse
 from datetime import datetime, timedelta, timezone
 import os
+import re
 from pathlib import Path
 import subprocess
 from uuid import uuid4
 
 ROOT = Path(__file__).resolve().parents[1]
+BASE_REVISION = '20261205_02'
+REVISION_PATTERN = re.compile(r'[A-Za-z0-9_]{1,32}\Z', re.ASCII)
 TABLES = ('users', 'employees', 'service_categories', 'services', 'request_statuses',
           'requests', 'request_status_history', 'appointments', 'notifications', 'staff_sessions', 'alembic_version')
 
@@ -62,7 +65,9 @@ def create_backup(production: bool) -> Path:
         partial.unlink(missing_ok=True)
 
 
-def restore_check(production: bool, archive: Path) -> None:
+def restore_check(production: bool, archive: Path, expected_revision: str = BASE_REVISION) -> None:
+    if not REVISION_PATTERN.fullmatch(expected_revision):
+        raise ValueError('Expected an exact Alembic revision')
     archive = archive.resolve(strict=True)
     if not archive.is_file() or archive.suffix != '.dump':
         raise ValueError('Select a trusted .dump created by this project')
@@ -78,13 +83,18 @@ def restore_check(production: bool, archive: Path) -> None:
         if result.stdout.strip() != str(len(TABLES)):
             raise RuntimeError('Expected application tables missing from restored database')
         rev = run(production, 'exec psql -X -v ON_ERROR_STOP=1 -At -U "$POSTGRES_USER" -d "$1" -c "SELECT version_num FROM alembic_version"', temporary, stdout=subprocess.PIPE, text=True)
-        if rev.stdout.strip() != '20261205_02':
+        if rev.stdout.strip() != expected_revision:
             raise RuntimeError('Unexpected restored schema revision')
         # Read all key tables; output counts only, never personal records.
         for table in ('users', 'employees', 'services', 'requests', 'appointments', 'notifications'):
             result = run(production, 'exec psql -X -v ON_ERROR_STOP=1 -At -U "$POSTGRES_USER" -d "$1" -c "$2"', temporary, f'SELECT count(*) FROM {table}', stdout=subprocess.PIPE, text=True)
             print(f'{table}: {result.stdout.strip()}')
-        print(f'Restore verified: {len(TABLES)} tables, revision {rev.stdout.strip()}')
+        total = run(production, 'exec psql -X -v ON_ERROR_STOP=1 -At -U "$POSTGRES_USER" -d "$1" -c "$2"', temporary,
+                    "SELECT count(*) FROM information_schema.tables WHERE table_schema='public' AND table_type='BASE TABLE'",
+                    stdout=subprocess.PIPE, text=True).stdout.strip()
+        if not total.isdecimal() or int(total) < len(TABLES):
+            raise RuntimeError('Invalid restored table count')
+        print(f'Restore verified: {total} tables, revision {rev.stdout.strip()}')
     finally:
         # Do not use --force or a caller-provided name; drop only our scratch DB.
         run(production, 'exec dropdb -U "$POSTGRES_USER" --maintenance-db=postgres "$1"', temporary)
@@ -99,8 +109,11 @@ def prune(production: bool, retention_days: int, keep: Path) -> None:
 
 
 def main() -> None:
+    global ROOT
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--production', action='store_true', help='Use separate production Compose project')
+    parser.add_argument('--project-root', type=Path, help='Explicit production Compose root for the uploaded release tool')
+    parser.add_argument('--expected-revision', default=BASE_REVISION)
     sub = parser.add_subparsers(dest='action', required=True)
     create = sub.add_parser('create')
     create.add_argument('--verify', action='store_true')
@@ -108,14 +121,20 @@ def main() -> None:
     verify = sub.add_parser('verify')
     verify.add_argument('archive', type=Path)
     args = parser.parse_args()
+    if not REVISION_PATTERN.fullmatch(args.expected_revision):
+        parser.error('Expected an exact Alembic revision')
+    if args.project_root is not None:
+        if not args.production or args.project_root.resolve() != Path('/opt/phoenix_service'):
+            parser.error('Explicit root is restricted to the production project')
+        ROOT = args.project_root.resolve()
     if args.action == 'verify':
-        restore_check(args.production, args.archive)
+        restore_check(args.production, args.archive, args.expected_revision)
     else:
         if args.retention_days < 0:
             parser.error('Retention cannot be negative')
         archive = create_backup(args.production)
         if args.verify:
-            restore_check(args.production, archive)
+            restore_check(args.production, archive, args.expected_revision)
         if args.retention_days:
             prune(args.production, args.retention_days, archive)
 

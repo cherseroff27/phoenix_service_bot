@@ -98,7 +98,8 @@ def test_successful_switch(tmp_path, monkeypatch):
     old = {'version': 'v1.0.0', 'image': 'old'}
     target = {'version': 'v1.0.1', 'image': 'new'}
     calls = []
-    def switch(image):
+    def switch(image, expected):
+        assert expected == update.REVISION
         assert (tmp_path/'pending.json').exists()
         calls.append(image)
     monkeypatch.setattr(update, 'switch', switch)
@@ -115,7 +116,8 @@ def test_failed_switch_recovers(tmp_path, monkeypatch):
     old = {'version': 'v1.0.0', 'image': 'old'}
     target = {'version': 'v1.0.1', 'image': 'new'}
     calls = []
-    def switch(image):
+    def switch(image, expected):
+        assert expected == update.REVISION
         calls.append(image)
         if image == 'new':
             raise RuntimeError('startup failed')
@@ -131,7 +133,8 @@ def test_failed_switch_recovers(tmp_path, monkeypatch):
 def test_recovery_failure_keeps_journal(tmp_path, monkeypatch):
     old = {'version': 'v1.0.0', 'image': 'old'}
     target = {'version': 'v1.0.1', 'image': 'new'}
-    def fail(image):
+    def fail(image, expected):
+        assert expected == update.REVISION
         raise RuntimeError('startup failed')
     monkeypatch.setattr(update, 'switch', fail)
     monkeypatch.setattr(update, 'atomic_json', lambda p,v: p.write_text(json.dumps(v)))
@@ -142,7 +145,7 @@ def test_recovery_failure_keeps_journal(tmp_path, monkeypatch):
 
 def test_switch_never_changes_db_or_proxy(monkeypatch):
     calls = []
-    monkeypatch.setattr(update, 'require_revision', lambda: calls.append(('revision',)))
+    monkeypatch.setattr(update, 'require_revision', lambda expected: calls.append(('revision',)))
     monkeypatch.setattr(update, 'image_id', lambda i: 'sha256:'+ 'a'*64)
     monkeypatch.setattr(update, 'compose', lambda *args, **kw: calls.append(args))
     monkeypatch.setattr(update, 'run', lambda *args, **kw: calls.append(args))
@@ -167,7 +170,7 @@ def test_backup_failure_prevents_switch(tmp_path, monkeypatch):
     folder.mkdir()
     calls = []
     monkeypatch.setattr(update, 'ROOT', root)
-    monkeypatch.setattr(update, 'preflight', lambda: 'old')
+    monkeypatch.setattr(update, 'preflight', lambda expected: 'old')
     def unpack(archive, checksum, dest):
         import shutil
         shutil.copytree(stage, dest, dirs_exist_ok=True)
@@ -175,9 +178,10 @@ def test_backup_failure_prevents_switch(tmp_path, monkeypatch):
     monkeypatch.setattr(update, 'unpack', unpack)
     monkeypatch.setattr(update, 'run', lambda *args, **kw: calls.append(args))
     monkeypatch.setattr(update, 'image_id', lambda image: 'new')
-    monkeypatch.setattr(update, 'require_revision', lambda: None)
+    monkeypatch.setattr(update, 'require_revision', lambda expected: None)
     monkeypatch.setattr(update, 'running_image', lambda: 'old')
-    def fail():
+    def fail(expected):
+        assert expected == update.REVISION
         raise RuntimeError('backup failed')
     monkeypatch.setattr(update, 'backup', fail)
     monkeypatch.setattr(update, 'transition', lambda *args: pytest.fail('must not switch'))
@@ -192,8 +196,8 @@ def test_pending_recovery(tmp_path, monkeypatch):
     old = {'version': 'v1.0.0', 'image': 'old'}
     (tmp_path/'pending.json').write_text(json.dumps({'old': old, 'target': {'image': 'new'}, 'previous': None}))
     calls = []
-    monkeypatch.setattr(update, 'require_revision', lambda: None)
-    monkeypatch.setattr(update, 'switch', lambda image: calls.append(image))
+    monkeypatch.setattr(update, 'require_revision', lambda expected: None)
+    monkeypatch.setattr(update, 'switch', lambda image, expected: calls.append(image))
     monkeypatch.setattr(update, 'atomic_json', lambda p,v: p.write_text(json.dumps(v)))
     update.rollback(tmp_path)
     assert calls == ['old']
@@ -206,12 +210,12 @@ def test_manual_rollback_does_not_require_broken_service_health(tmp_path, monkey
     new = {'version': 'v1.0.1', 'image': 'new'}
     (tmp_path/'state.json').write_text(json.dumps({'current':new, 'previous':old}))
     calls = []
-    monkeypatch.setattr(update, 'require_revision', lambda: None)
+    monkeypatch.setattr(update, 'require_revision', lambda expected: None)
     monkeypatch.setattr(update, 'run', lambda *args, **kw: None)
     monkeypatch.setattr(update, 'compose', lambda *args, **kw: None)
     monkeypatch.setattr(update, 'image_id', lambda image: 'new' if image == update.LIVE else image)
-    monkeypatch.setattr(update, 'backup', lambda: calls.append('backup'))
-    monkeypatch.setattr(update, 'preflight', lambda: pytest.fail('unhealthy app must not prevent rollback'))
-    monkeypatch.setattr(update, 'transition', lambda folder, current, previous, saved: calls.append((current,previous)))
+    monkeypatch.setattr(update, 'backup', lambda expected: calls.append('backup'))
+    monkeypatch.setattr(update, 'preflight', lambda expected: pytest.fail('unhealthy app must not prevent rollback'))
+    monkeypatch.setattr(update, 'transition', lambda folder, current, previous, saved, expected, source: calls.append((current,previous)))
     update.rollback(tmp_path)
     assert calls == ['backup', (new,old)]
