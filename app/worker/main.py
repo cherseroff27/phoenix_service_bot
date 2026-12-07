@@ -1,6 +1,7 @@
 """Independent notification sender; does not consume Telegram updates."""
 import asyncio
 import logging
+import os
 from datetime import datetime, timezone
 
 from aiogram import Bot
@@ -11,6 +12,8 @@ from sqlalchemy import text
 from app.config import get_settings
 from app.database.session import create_engine, create_session_factory
 from app.services.notifications import DeliveryError, NotificationSettings, enqueue_reminders, process_one, recover_notifications
+
+from app.worker.preview import preview_policy
 
 log = logging.getLogger(__name__)
 
@@ -29,6 +32,7 @@ async def send_message(bot, chat_id, message):
 
 async def main():
     settings = get_settings()
+    preview = preview_policy(settings, os.environ)
     config = NotificationSettings()
     token = settings.bot_token.get_secret_value().strip()
     if not token:
@@ -43,7 +47,7 @@ async def main():
         sessions = create_session_factory(engine)
         async with Bot(token=token) as bot:
             await bot.get_me()  # Check token before touching notification states.
-            log.info('Notification worker started')
+            log.info('Notification worker started%s', ' (restricted preview)' if preview else '')
             next_reminder_scan = 0.0
             while True:
                 try:
@@ -59,7 +63,7 @@ async def main():
                             log.info('Reminders queued: %s', count)
                         next_reminder_scan = clock + 60
                     for _ in range(50):
-                        worked = await process_one(sessions, config, lambda chat, msg: send_message(bot, chat, msg))
+                        worked = await process_one(sessions, config, lambda chat, msg: send_message(bot, chat, msg), preview=preview)
                         if not worked:
                             break
                 except TelegramUnauthorizedError:

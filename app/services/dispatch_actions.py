@@ -85,6 +85,7 @@ async def apply_action(session: AsyncSession, *, request_id: int, actor_id: int,
         raise DispatchError('Заявка завершена или статус недоступен.', 409)
     old = r.status_code
     previous_scheduled = r.scheduled_at
+    previous_price = r.agreed_price
     next_code = old
     reason = None
     if action == 'take':
@@ -152,4 +153,12 @@ async def apply_action(session: AsyncSession, *, request_id: int, actor_id: int,
                 payload={'status_code': r.status_code,
                          'scheduled_at': r.scheduled_at.astimezone(timezone.utc).isoformat() if r.scheduled_at else None},
                 deduplication_key=f'request:{r.id}:time:{r.version}:{client.telegram_id}'))
+    elif next_code == old and previous_price != r.agreed_price:
+        client = await session.get(User, r.client_id)
+        if client is not None and client.is_active:
+            session.add(Notification(request_id=r.id, recipient_telegram_id=client.telegram_id,
+                event_type='request.price_changed',
+                payload={'status_code': r.status_code,
+                         'agreed_price': str(r.agreed_price) if r.agreed_price is not None else None},
+                deduplication_key=f'request:{r.id}:price:{r.version}:{client.telegram_id}'))
     await session.flush()

@@ -46,9 +46,10 @@ def bot_setup(monkeypatch):
     from app.bot.handlers import requests as bot
     monkeypatch.setattr(bot, 'Message', NS)
     monkeypatch.setattr(bot, 'active_user', AsyncMock(return_value=True))
+    monkeypatch.setattr(bot.urgent_call, 'get_fee', AsyncMock(return_value=None))
     @asynccontextmanager
     async def factory(): yield 'session'
-    message = NS(chat=NS(type='private', id=42), from_user=NS(id=42), answer=AsyncMock(), edit_reply_markup=AsyncMock())
+    message = NS(chat=NS(type='private', id=42), from_user=NS(id=42), answer=AsyncMock(), edit_text=AsyncMock(), edit_reply_markup=AsyncMock())
     query = NS(message=message, from_user=NS(id=42), data='req:repeat:18', answer=AsyncMock())
     return bot, factory, message, query
 
@@ -69,7 +70,7 @@ async def test_repeat_legal_guard_and_wizard(monkeypatch):
     assert state.data['repeat'] and state.data['service_id'] == 12
     assert 'comment' not in state.data and 'priority' not in state.data
     assert await state.get_state() == bot.RequestDraft.priority.state
-    assert '2 000 ₽' in message.answer.await_args_list[-2].args[0]
+    assert '2 000 ₽' in message.edit_text.await_args.args[0]
     await bot.request_callback(query, state, factory)
     resolve.assert_awaited_once()
 
@@ -96,6 +97,6 @@ async def test_repeat_price_change_refreshes_confirmation(monkeypatch):
     assert create.call_args.kwargs['expected_catalog'][1] == Decimal('2000')
     assert state.data['catalog_snapshot'][1] == Decimal('2500') and state.data['key'] != key
     assert state.data['idempotency_key'] == 'b'*32
-    assert '2 500 ₽' in message.answer.await_args.args[0]
+    assert '2 500 ₽' in message.edit_text.await_args.args[0]
     await bot.request_callback(query, state, sessions)
     create.assert_awaited_once()

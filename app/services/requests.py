@@ -1,5 +1,6 @@
 """Client-facing request operations. The caller owns the transaction."""
 from datetime import timedelta, timezone
+from decimal import Decimal
 from uuid import UUID
 
 from sqlalchemy import func, select
@@ -21,6 +22,10 @@ class RequestError(ValueError):
     """An expected, safe-to-display business error."""
 
 
+class UrgentCallChanged(RequestError):
+    """The paid option changed; require a new explicit choice."""
+
+
 class CatalogChanged(RequestError):
     """The user must review the current catalogue before creating a request."""
 
@@ -38,7 +43,7 @@ def validate_comment(value: str) -> str:
 
 async def create_request(session: AsyncSession, *, telegram_id: int,
                          service_id: int, priority: str, comment: str,
-                         idempotency_key: UUID, expected_catalog=None) -> ServiceRequest:
+                         idempotency_key: UUID, expected_catalog=None, urgent_call_fee=None) -> ServiceRequest:
     if priority not in PRIORITY_NAMES:
         raise RequestError('Выберите приоритет заново.')
     comment = validate_comment(comment)
@@ -67,13 +72,21 @@ async def create_request(session: AsyncSession, *, telegram_id: int,
         raise RequestError('Услуга больше недоступна. Выберите другую услугу.')
     if expected_catalog is not None and catalog_snapshot(service) != expected_catalog:
         raise CatalogChanged('Условия услуги изменились. Проверьте актуальную стоимость и подтвердите заявку заново.')
+    if urgent_call_fee is not None:
+        from app.services.urgent_call import get_fee
+        if (priority != 'urgent' or not isinstance(urgent_call_fee, Decimal)
+                or not urgent_call_fee.is_finite() or not Decimal('0') < urgent_call_fee <= Decimal('9999999999.99')):
+            raise RequestError('Некорректный выбор внеочередного вызова.')
+        live_fee = await get_fee(session, lock=True)
+        if live_fee is None or live_fee != urgent_call_fee:
+            raise UrgentCallChanged('Стоимость или доступность внеочередного вызова изменилась. Выберите опцию заново.')
     status = await session.scalar(select(RequestStatus).where(
         RequestStatus.is_initial.is_(True)))
     if status is None:
         raise RequestError('Оформление временно недоступно. Обратитесь в диспетчерскую.')
     stmt = insert(ServiceRequest).values(
         client_id=client.id, service_id=service.id, status_code=status.code,
-        priority=priority, comment=comment, idempotency_key=idempotency_key,
+        priority=priority, comment=comment, idempotency_key=idempotency_key, urgent_call_fee=urgent_call_fee,
         client_name_snapshot=client.full_name, client_phone_snapshot=client.phone,
         service_name_snapshot=service.name, catalog_price_snapshot=service.price,
         catalog_price_unit_snapshot=service.price_unit,
@@ -158,4 +171,7 @@ def request_text(request: ServiceRequest, status_name: str) -> str:
              ('Согласованная стоимость: ' + format_price(request.agreed_price)
               if request.agreed_price is not None else 'Итоговую стоимость согласует диспетчер.'),
              '', f'Ваш комментарий:\n{request.comment}']
+    if getattr(request, 'urgent_call_fee', None) is not None:
+        from app.services.urgent_call import fee_text
+        lines.insert(5, fee_text(request.urgent_call_fee))
     return '\n'.join(lines)

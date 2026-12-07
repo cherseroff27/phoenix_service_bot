@@ -4,27 +4,23 @@ import re
 from uuid import UUID, uuid4
 
 from aiogram import F, Router
-from aiogram.exceptions import TelegramBadRequest
 from aiogram.fsm.context import FSMContext
 from aiogram.filters import StateFilter
 from aiogram.types import CallbackQuery, ErrorEvent, Message
 
-from app.bot import keyboards as kb, legal_flow
-from app.bot.handlers.catalog import button, edit_view, markup
+from app.bot import legal_flow, wizard_screens as ws, account_screens as account
+from app.bot.handlers.catalog import service_view, root_view
+from app.bot.screen_renderer import edit_view, show_screen, render
+from app.bot.screens import HOME
 from app.bot.states import RequestDraft
 from app.database.models import RequestStatus
-from app.services import catalog, requests, legal_consents as consents
+from app.services import catalog, requests, urgent_call, legal_consents as consents
 from app.services.users import get_user
 
 logger = logging.getLogger(__name__)
 router = Router(name='requests')
 router.message.filter(F.chat.type == 'private', F.from_user.id > 0)
 router.callback_query.filter(F.data.startswith('req:'))
-
-
-def priority_keyboard(key):
-    return markup([[button('🔴 Срочно', f'req:p:{key}:urgent')],
-                   [button('🟢 Планово', f'req:p:{key}:normal')]])
 
 
 async def show_requests(message: Message, session_factory):
@@ -35,26 +31,7 @@ async def show_requests(message: Message, session_factory):
 
 async def history_view(session, telegram_id, page, history=False):
     items, page, pages = await requests.list_requests(session, telegram_id, page, history=history)
-    section = 'h' if history else 'a'
-    rows = [[button(f'№ {requests.request_number(r.id)} · {name}', f'req:d:{r.id}:{page}:{section}')]
-            for r, name in items]
-    lines = ['📁 История заявок' if history else '📦 Активные заявки', '']
-    for r, name in items:
-        lines.append(f'{requests.request_number(r.id)} — {r.service_name_snapshot}\n{name} · {requests.local_date(r.created_at)}\n')
-    if not items:
-        lines.append('В истории пока нет заявок.' if history else 'У вас нет активных заявок. Выберите услугу в каталоге.')
-    else:
-        lines.append(f'Страница {page + 1} из {pages}')
-    nav = []
-    if page > 0:
-        nav.append(button('◀ Назад', f'req:l:{page - 1}:{section}'))
-    if page + 1 < pages:
-        nav.append(button('Далее ▶', f'req:l:{page + 1}:{section}'))
-    if nav:
-        rows.append(nav)
-    rows.append([button('📦 Активные' if history else '📁 История', f'req:l:0:{"a" if history else "h"}')])
-    rows.append([button('🏠 Главное меню', 'req:home')])
-    return '\n'.join(lines), markup(rows)
+    return render(account.history_screen(items, page, pages, history=history))
 
 
 async def active_user(session_factory, telegram_id):
@@ -76,11 +53,14 @@ async def request_callback(query: CallbackQuery, state: FSMContext, session_fact
     current = await state.get_state()
     start = re.fullmatch(r'req:new:([0-9]{1,19})', data)
     repeat = re.fullmatch(r'req:repeat:([0-9]{1,19})', data)
-    priority = re.fullmatch(r'req:p:([a-f0-9]{32}):(urgent|normal)', data)
+    priority = re.fullmatch(r'req:p:([a-f0-9]{32}):(urgent|normal|paid)', data)
     confirm = re.fullmatch(r'req:(ok|edit):([a-f0-9]{32})', data)
+    control = re.fullmatch(r'req:(priority|cancel|back):([a-f0-9]{32})', data)
     listing = re.fullmatch(r'req:l:([0-9]{1,9})(?::([ah]))?', data)
     detail = re.fullmatch(r'req:d:([0-9]{1,19}):([0-9]{1,9})(?::([ah]))?', data)
-    if (start or repeat) and current is None and 0 < int((start or repeat)[1]) <= 2**63 - 1:
+    comment = re.fullmatch(r'req:c:([0-9]{1,19}):([0-9]{1,9}):([ah])', data)
+    selected = detail or comment
+    if (start or repeat) and current is None and not (await state.get_data()).get('legal_prompt') and 0 < int((start or repeat)[1]) <= 2**63 - 1:
         if not await legal_flow.require(message, state, session_factory, query.from_user.id, continuation='order'):
             await query.answer()
             return
@@ -88,6 +68,7 @@ async def request_callback(query: CallbackQuery, state: FSMContext, session_fact
             async with session_factory() as session:
                 service = (await requests.repeat_service(session, query.from_user.id, int(repeat[1])) if repeat
                            else await catalog.get_service(session, int(start[1])))
+                fee = await urgent_call.get_fee(session)
             if service is None:
                 raise requests.RequestError('Услуга больше недоступна.')
         except requests.RequestError as exc:
@@ -95,34 +76,85 @@ async def request_callback(query: CallbackQuery, state: FSMContext, session_fact
             return
         key = uuid4().hex
         await state.set_data({'service_id': service.id, 'key': key, 'idempotency_key': uuid4().hex,
-                              'repeat': bool(repeat)})
+                              'repeat': bool(repeat), 'offered_urgent_fee': fee, 'service_name': service.name,
+                              'service_price': catalog.format_price(service.price, service.price_unit)})
         await state.set_state(RequestDraft.priority)
         await query.answer()
-        prefix = (f'🔁 Повторный заказ\n\n{service.name}\nСтоимость по каталогу: {catalog.format_price(service.price, service.price_unit)}\n'
-                  'Это новая заявка. Уточните задачу и время заново.' if repeat else service.name)
-        await message.answer(f'{prefix}\n\nВыберите приоритет:\n🔴 Срочно — приоритетная обработка, без гарантии немедленного выезда.\n🟢 Планово — согласуем удобное время.',
-                             reply_markup=kb.keyboard([kb.CANCEL]), parse_mode=None)
-        await message.answer('Приоритет заявки:', reply_markup=priority_keyboard(key))
+        await edit_view(message, *render(ws.priority_screen(key, fee, service.name,
+            repeat=bool(repeat), price=catalog.format_price(service.price, service.price_unit))))
         return
     draft = await state.get_data()
+    if control and current in (RequestDraft.priority.state, RequestDraft.comment.state, RequestDraft.confirm.state) and draft.get('key') == control[2]:
+        await query.answer()
+        if control[1] == 'cancel':
+            await state.clear()
+            await show_screen(message, HOME, edit=True)
+            return
+        if control[1] == 'back':
+            if current != RequestDraft.priority.state:
+                return
+            async with session_factory() as session:
+                if draft.get('repeat'):
+                    view = await history_view(session, query.from_user.id, 0, history=True)
+                else:
+                    service = await catalog.get_service(session, draft['service_id'])
+                    if service is None:
+                        view = await root_view(session)
+                    else:
+                        items = await catalog.list_services(session, service.category_id)
+                        page = next((i // catalog.PAGE_SIZE for i, item in enumerate(items) if item.id == service.id), 0)
+                        view = await service_view(session, service.id, page)
+            await state.clear()
+            await edit_view(message, *view)
+            return
+        if current == RequestDraft.priority.state:
+            return
+        if not await legal_flow.require(message, state, session_factory, query.from_user.id, continuation='order'):
+            return
+        async with session_factory() as session:
+            fee = await urgent_call.get_fee(session)
+        await refresh_priority(message, state, fee, changed=False)
+        return
     if priority and current == RequestDraft.priority.state and draft.get('key') == priority[1]:
         if not await legal_flow.require(message, state, session_factory, query.from_user.id, continuation='order'):
             await query.answer()
             return
-        await state.update_data(priority=priority[2])
-        await state.set_state(RequestDraft.comment)
+        chosen_fee = None
+        if priority[2] == 'paid':
+            async with session_factory() as session:
+                fee = await urgent_call.get_fee(session)
+            if fee is None or fee != draft.get('offered_urgent_fee'):
+                await query.answer()
+                await refresh_priority(message, state, fee)
+                return
+            chosen_fee = fee
+        chosen_priority = 'urgent' if priority[2] == 'paid' else priority[2]
+        key = uuid4().hex
+        await state.update_data(priority=chosen_priority, urgent_call_fee=chosen_fee, key=key)
         await query.answer()
-        await edit_view(message, f'Приоритет: {requests.PRIORITY_NAMES[priority[2]]}', None)
-        await message.answer('Опишите задачу и пожелания по времени. Адрес и итоговую стоимость диспетчер уточнит при связи с вами.', reply_markup=kb.keyboard([kb.CANCEL]))
+        updated = await state.get_data()
+        if updated.get('comment'):
+            async with session_factory() as session:
+                service = await catalog.get_service(session, updated['service_id'])
+            if service is None:
+                await state.clear()
+                await show_screen(message, HOME, edit=True)
+                await message.answer('Услуга больше недоступна. Выберите другую.')
+                return
+            await show_confirmation(message, state, service, updated, updated['comment'], edit=True)
+        else:
+            await state.set_state(RequestDraft.comment)
+            await edit_view(message, *render(ws.comment_screen(key, updated)))
         return
     if confirm and current == RequestDraft.confirm.state and draft.get('key') == confirm[2]:
         await query.answer()
         if confirm[1] == 'edit':
             if not await legal_flow.require(message, state, session_factory, query.from_user.id, continuation='order'):
                 return
+            key = uuid4().hex
+            await state.update_data(key=key)
             await state.set_state(RequestDraft.comment)
-            await edit_view(message, 'Укажите новый комментарий.', None)
-            await message.answer('Опишите задачу:', reply_markup=kb.keyboard([kb.CANCEL]))
+            await edit_view(message, *render(ws.comment_screen(key, draft, editing=True)))
             return
         try:
             async with session_factory.begin() as session:
@@ -131,9 +163,17 @@ async def request_callback(query: CallbackQuery, state: FSMContext, session_fact
                 request = await requests.create_request(session, telegram_id=query.from_user.id,
                     service_id=draft['service_id'], priority=draft['priority'],
                     comment=draft['comment'], idempotency_key=UUID(hex=draft['idempotency_key']),
-                    expected_catalog=draft['catalog_snapshot'] if draft.get('repeat') else None)
+                    expected_catalog=draft['catalog_snapshot'],
+                    urgent_call_fee=draft.get('urgent_call_fee'))
                 status = await session.get(RequestStatus, request.status_code)
                 number, name = requests.request_number(request.id), status.name
+        except requests.UrgentCallChanged:
+            if not await legal_flow.require(message, state, session_factory, query.from_user.id, continuation='order'):
+                return
+            async with session_factory() as session:
+                fee = await urgent_call.get_fee(session)
+            await refresh_priority(message, state, fee)
+            return
         except requests.CatalogChanged:
             # Transaction rolled back; require a fresh confirmation for the new offer.
             if not await legal_flow.require(message, state, session_factory, query.from_user.id, continuation='order'):
@@ -142,47 +182,43 @@ async def request_callback(query: CallbackQuery, state: FSMContext, session_fact
                 service = await catalog.get_service(session, draft['service_id'])
             if service is None:
                 await state.clear()
-                await message.answer('Услуга больше недоступна.', reply_markup=kb.main_keyboard())
+                await show_screen(message, HOME, notice='Услуга больше недоступна. Выберите другую.')
                 return
             await message.answer('Условия услуги изменились. Проверьте обновлённую заявку.')
-            await show_confirmation(message, state, service, draft, draft['comment'])
+            await show_confirmation(message, state, service, draft, draft['comment'], edit=True)
             return
         except requests.RequestError as exc:
             await state.clear()
             if not await legal_flow.require(message, state, session_factory, query.from_user.id, continuation='order'):
                 return
-            await message.answer(str(exc), reply_markup=kb.main_keyboard())
+            await show_screen(message, HOME, notice=str(exc))
             return
-        # Commit before confirmation; retry uses the same key if sending fails.
-        await message.answer(f'✅ Заявка № {number} оформлена!\n\nСтатус: {name}\nДиспетчер свяжется с вами для уточнения деталей.\n\nОтслеживайте статус в разделе «Мои заявки».', reply_markup=kb.main_keyboard())
+        # Commit succeeded. Invalidate the draft before any network call; the
+        # order is already persisted and can always be found in history.
         await state.clear()
-        try:
-            await message.edit_reply_markup(reply_markup=None)
-        except TelegramBadRequest:
-            pass
+        await show_screen(message, ws.success_screen(number, name), edit=True)
         return
-    if current is None:
+    if current is None and not draft.get('legal_prompt'):
         if data == 'req:home':
             await query.answer()
-            await edit_view(message, 'Раздел заявок закрыт.', None)
-            await message.answer('Выберите раздел в главном меню.', reply_markup=kb.main_keyboard())
+            await show_screen(message, HOME, edit=True)
             return
-        if listing or (detail and 0 < int(detail[1]) <= 2**63 - 1):
+        if listing or (selected and 0 < int(selected[1]) <= 2**63 - 1):
             await query.answer()
             async with session_factory() as session:
                 if listing:
                     view = await history_view(session, query.from_user.id, int(listing[1]), history=listing[2] == 'h')
                 else:
-                    row = await requests.get_request(session, query.from_user.id, int(detail[1]))
+                    row = await requests.get_request(session, query.from_user.id, int(selected[1]))
+                    page, history = int(selected[2]), selected[3] == 'h'
                     if row is None:
-                        view = ('Заявка не найдена или недоступна.', markup([[button('← К заявкам', 'req:l:0')]]))
+                        screen = account.unavailable(page, history)
+                    elif comment:
+                        screen = account.comment_screen(row[0], page, history)
                     else:
                         status = await session.get(RequestStatus, row[0].status_code)
-                        buttons = []
-                        if status is not None and status.is_terminal:
-                            buttons.append([button('🔁 Повторить заказ', f'req:repeat:{row[0].id}')])
-                        buttons.extend([[button('← К заявкам', f'req:l:{detail[2]}:{detail[3] or "a"}')], [button('🏠 Главное меню', 'req:home')]])
-                        view = (requests.request_text(*row), markup(buttons))
+                        screen = account.detail_screen(*row, page, history, terminal=bool(status and status.is_terminal))
+                    view = render(screen)
             await edit_view(message, *view)
             return
     await query.answer('Кнопка устарела или действие уже выполняется. Используйте /cancel или /start.', show_alert=True)
@@ -207,21 +243,38 @@ async def receive_comment(message: Message, state: FSMContext, session_factory):
         service = await catalog.get_service(session, draft['service_id'])
     if service is None:
         await state.clear()
-        await message.answer('Услуга больше недоступна.', reply_markup=kb.main_keyboard())
+        await show_screen(message, HOME, notice='Услуга больше недоступна. Выберите другую.')
         return
     await show_confirmation(message, state, service, draft, comment)
 
 
-async def show_confirmation(message, state, service, draft, comment):
-    # New key invalidates any previous confirmation buttons after an edit.
+async def refresh_priority(message, state, fee, *, changed=True):
     key = uuid4().hex
-    await state.update_data(comment=comment, key=key, catalog_snapshot=requests.catalog_snapshot(service))
+    draft = await state.get_data()
+    await state.update_data(key=key, offered_urgent_fee=fee, urgent_call_fee=None, priority=None)
+    await state.set_state(RequestDraft.priority)
+    notice = 'Стоимость или доступность внеочередного вызова изменилась. Выберите заново.' if changed else ''
+    await edit_view(message, *render(ws.priority_screen(key, fee, draft.get('service_name', ''),
+        repeat=draft.get('repeat', False), price=draft.get('service_price', ''), notice=notice)))
+
+
+async def show_confirmation(message, state, service, draft, comment, *, edit=False):
+    key = uuid4().hex
+    screen = ws.confirmation_screen(key, service, draft, comment)
+    await state.update_data(comment=comment, key=key, catalog_snapshot=requests.catalog_snapshot(service),
+                            service_name=service.name, service_price=catalog.format_price(service.price, service.price_unit))
     await state.set_state(RequestDraft.confirm)
-    text = (f'Проверьте заявку:\n\nУслуга: {service.name}\nПриоритет: {requests.PRIORITY_NAMES[draft["priority"]]}\n'
-            f'Стоимость по каталогу: {catalog.format_price(service.price, service.price_unit)}\n'
-            f'Итоговую стоимость согласует диспетчер.\n\nКомментарий:\n{comment}')
-    await message.answer(text, reply_markup=markup([[button('✅ Подтвердить заявку', f'req:ok:{key}')],
-                                                     [button('✏️ Изменить комментарий', f'req:edit:{key}')]]), parse_mode=None)
+    if ws.comment_separate(screen):
+        # A separate full comment, then a new confirmation below it.
+        if edit:
+            await edit_view(message, 'Обновлены условия заявки.', None)
+        await message.answer('Комментарий:\n' + comment, parse_mode=None)
+        edit = False
+    if edit:
+        await edit_view(message, *render(screen))
+    else:
+        text, keyboard = render(screen)
+        await message.answer(text, reply_markup=keyboard, parse_mode=None)
 
 
 @router.message(RequestDraft.comment)
@@ -231,7 +284,7 @@ async def comment_retry(message: Message):
 
 @router.message(StateFilter(RequestDraft.priority, RequestDraft.confirm))
 async def unused(message: Message):
-    await message.answer('Используйте кнопки под сообщением или нажмите «Отмена».')
+    await message.answer('Используйте кнопки под сообщением или команду /cancel.')
 
 
 @router.error()

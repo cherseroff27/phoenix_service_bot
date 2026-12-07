@@ -3,12 +3,13 @@ import logging
 import re
 
 from aiogram import F, Router
-from aiogram.exceptions import TelegramBadRequest
 from aiogram.fsm.context import FSMContext
 from aiogram.types import CallbackQuery, ErrorEvent, InlineKeyboardButton, InlineKeyboardMarkup, Message
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
-from app.bot.keyboards import main_keyboard
+from app.bot.screens import HOME
+from app.bot import catalog_screens
+from app.bot.screen_renderer import edit_view, render, show_screen
 from app.services import catalog
 from app.services.users import get_user
 
@@ -17,32 +18,17 @@ router = Router(name='catalog')
 router.callback_query.filter(F.data.startswith('cat:'))
 
 
-def markup(rows: list[list[InlineKeyboardButton]]) -> InlineKeyboardMarkup:
-    return InlineKeyboardMarkup(inline_keyboard=rows)
-
-
+# Compatibility for the request wizard and history while their screens are migrated.
 def button(title: str, data: str) -> InlineKeyboardButton:
     return InlineKeyboardButton(text=title, callback_data=data)
 
 
-def categories_keyboard(categories, page: int = 0):
-    items, page, pages = catalog.paginate(categories, page)
-    rows = [[button(c.name, f'cat:c:{c.id}:0')] for c in items]
-    nav = []
-    if page > 0:
-        nav.append(button('◀ Назад', f'cat:r:{page - 1}'))
-    if page + 1 < pages:
-        nav.append(button('Далее ▶', f'cat:r:{page + 1}'))
-    if nav:
-        rows.append(nav)
-    rows.append([button('🏠 Главное меню', 'cat:home')])
-    return markup(rows)
+def markup(rows: list[list[InlineKeyboardButton]]) -> InlineKeyboardMarkup:
+    return InlineKeyboardMarkup(inline_keyboard=rows)
 
 
 async def root_view(session: AsyncSession, page: int = 0):
-    categories = await catalog.list_categories(session)
-    text = '📋 Каталог услуг\n\nВыберите направление:' if categories else 'Каталог пока пуст.'
-    return text, categories_keyboard(categories, page)
+    return render(catalog_screens.category_list(await catalog.list_categories(session), page))
 
 
 async def open_catalog(message: Message, session_factory: async_sessionmaker[AsyncSession]):
@@ -52,51 +38,36 @@ async def open_catalog(message: Message, session_factory: async_sessionmaker[Asy
     await message.answer(text, reply_markup=keyboard, parse_mode=None)
 
 
+def category_page(categories, category_id):
+    return next((index // catalog.PAGE_SIZE for index, item in enumerate(categories) if item.id == category_id), 0)
+
+
 async def category_view(session: AsyncSession, category_id: int, page: int):
     category = await catalog.get_category(session, category_id)
     if category is None:
-        return 'Это направление больше недоступно.', markup([[button('← К направлениям', 'cat:r:0')]])
+        return render(catalog_screens.unavailable('category'))
     services = await catalog.list_services(session, category_id)
-    items, page, pages = catalog.paginate(services, page)
-    rows = [[button(s.name, f'cat:s:{s.id}:{page}')] for s in items]
-    nav = []
-    if page > 0:
-        nav.append(button('◀ Назад', f'cat:c:{category_id}:{page - 1}'))
-    if page + 1 < pages:
-        nav.append(button('Далее ▶', f'cat:c:{category_id}:{page + 1}'))
-    if nav:
-        rows.append(nav)
-    rows.append([button('← К направлениям', 'cat:r:0')])
-    rows.append([button('🏠 Главное меню', 'cat:home')])
-    text = f'{category.name}\n\nВыберите услугу.\nСтраница {page + 1} из {pages}' if services else f'{category.name}\n\nПока нет доступных услуг.'
-    return text, markup(rows)
+    root_page = category_page(await catalog.list_categories(session), category_id)
+    return render(catalog_screens.service_list(category, services, page, root_page))
 
 
 async def service_view(session: AsyncSession, service_id: int, page: int):
     service = await catalog.get_service(session, service_id)
     if service is None:
-        return 'Эта услуга больше недоступна.', markup([[button('← К направлениям', 'cat:r:0')]])
-    rows = [[button('Оставить заявку', f'req:new:{service.id}')],
-            [button('← К услугам', f'cat:c:{service.category_id}:{page}')],
-            [button('← К направлениям', 'cat:r:0')],
-            [button('🏠 Главное меню', 'cat:home')]]
-    return catalog.service_text(service), markup(rows)
-
-
-async def edit_view(message: Message, text: str, keyboard: InlineKeyboardMarkup | None):
-    try:
-        await message.edit_text(text, reply_markup=keyboard, parse_mode=None)
-    except TelegramBadRequest as exc:
-        if 'message is not modified' not in str(exc).lower():
-            raise
+        return render(catalog_screens.unavailable('service'))
+    category = await catalog.get_category(session, service.category_id)
+    if category is None:
+        return render(catalog_screens.unavailable('category'))
+    root_page = category_page(await catalog.list_categories(session), category.id)
+    return render(catalog_screens.service_card(service, category, page, root_page))
 
 
 @router.callback_query()
 async def navigate(query: CallbackQuery, state: FSMContext, session_factory: async_sessionmaker[AsyncSession]):
-    if not isinstance(query.message, Message) or query.message.chat.type != 'private':
+    if not isinstance(query.message, Message) or query.message.chat.type != 'private' or query.message.chat.id != query.from_user.id:
         await query.answer('Откройте каталог в личном чате.', show_alert=True)
         return
-    if await state.get_state() is not None:
+    if await state.get_state() is not None or (await state.get_data()).get('legal_prompt'):
         await query.answer('Завершите или отмените текущее действие.', show_alert=True)
         return
     async with session_factory() as session:
@@ -109,8 +80,7 @@ async def navigate(query: CallbackQuery, state: FSMContext, session_factory: asy
         entry = re.fullmatch(r'cat:([cs]):([0-9]{1,19}):([0-9]{1,9})', data)
         if data == 'cat:home':
             await query.answer()
-            await edit_view(query.message, 'Каталог закрыт.', None)
-            await query.message.answer('Выберите раздел в главном меню.', reply_markup=main_keyboard())
+            await show_screen(query.message, HOME, edit=True)
             return
         if root:
             await query.answer()

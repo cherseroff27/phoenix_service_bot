@@ -2,6 +2,9 @@
 from uuid import uuid4
 from aiogram.types import InlineKeyboardButton, InlineKeyboardMarkup, ReplyKeyboardRemove
 from app.services import legal, legal_consents as consents
+from app.bot.screen_renderer import edit_view, render
+from app.bot import legal_screens
+from app.services.users import get_user
 
 
 def markup(rows):
@@ -22,8 +25,11 @@ async def present(message, state, version, *, continuation='menu', withdraw=Fals
         await message.answer(f'{legal.KINDS[kind]} · редакция №{number} · {i}/{len(chunks)}\n\n{chunk}', parse_mode=None)
     await state.update_data(legal_prompt={'nonce':nonce,'version_id':vid,'kind':kind,
                                          'actions':[a for _,a in actions], 'continuation':continuation})
+    rows = [[(label,f'legal:act:{nonce}:{action}')] for label,action in actions]
+    if continuation == 'menu':
+        rows.append([('‹ Все документы', f'legal:back:{nonce}')])
     await message.answer('Выберите действие. Подтверждение относится только к показанной редакции.',
-                         reply_markup=markup([[(label,f'legal:act:{nonce}:{action}')] for label,action in actions]))
+                         reply_markup=markup(rows), parse_mode=None)
 
 
 async def require(message, state, session_factory, telegram_id, *, continuation='menu'):
@@ -40,15 +46,22 @@ async def require(message, state, session_factory, telegram_id, *, continuation=
     return False
 
 
-async def show_menu(message, state, session_factory, telegram_id):
+async def show_menu(message, state, session_factory, telegram_id, *, edit=False, notice=''):
     await state.update_data(legal_prompt=None)
     async with session_factory() as session:
         active = await consents.active_consent(session, telegram_id)
-        rows = [[(title,f'legal:view:{kind}')] for kind,title in legal.KINDS.items()]
-        rows.append([('Мои подтверждения','legal:status')])
-        if active is not None:
-            rows.append([('Отозвать ранее данное согласие','legal:withdraw')])
-    await message.answer('📄 Правовая информация\n\nДокументы доступны без регистрации. Отдельное согласие предоставляется добровольно. Отказ не препятствует оформлению заявок.', reply_markup=markup(rows))
+        user = await get_user(session, telegram_id)
+        versions = {}
+        for kind in legal.KINDS:
+            version = await legal.current_version(session, kind)
+            versions[kind] = version.number if version is not None else None
+        screen = legal_screens.menu_screen(has_consent=active is not None,
+            registered=bool(user and user.is_active), versions=versions, notice=notice)
+    text, keyboard = render(screen)
+    if edit:
+        await edit_view(message, text, keyboard)
+    else:
+        await message.answer(text, reply_markup=keyboard, parse_mode=None)
 
 
 async def status_text(session, telegram_id):

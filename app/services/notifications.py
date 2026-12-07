@@ -1,6 +1,7 @@
 """PostgreSQL outbox with short claims and at-least-once delivery."""
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
+from decimal import Decimal, InvalidOperation
 
 from pydantic import Field
 from pydantic_settings import BaseSettings, SettingsConfigDict
@@ -8,8 +9,7 @@ from sqlalchemy import and_, or_, select, update
 from sqlalchemy.dialects.postgresql import insert
 
 from app.database.models import Employee, Notification, RequestStatus, ServiceRequest, User
-from app.services.catalog import format_price
-from app.services.requests import PRIORITY_NAMES, local_date, request_number
+from app.bot.notification_screens import staff_message, client_message
 
 
 class NotificationSettings(BaseSettings):
@@ -37,28 +37,6 @@ def reminder_slot(created_at, now, first_minutes, repeat_minutes):
 
 def retry_delay(attempt, retry_after=0):
     return max(5, retry_after, min(3600, 5 * 2**min(attempt-1, 10)))
-
-
-def staff_message(r, reminder=False):
-    heading = '⏰ Заявка ожидает обработки' if reminder else '🆕 Новая заявка'
-    return '\n'.join([f'{heading} № {request_number(r.id)}',
-        f'Услуга: {r.service_name_snapshot}', f'Приоритет: {PRIORITY_NAMES.get(r.priority, r.priority)}',
-        f'Клиент: {r.client_name_snapshot}', f'Телефон: +{r.client_phone_snapshot}',
-        f'Поступила: {local_date(r.created_at)} (UTC+3)',
-        f'Комментарий: {r.comment}', '', 'Откройте заявку в веб-диспетчерской.'])
-
-
-def client_message(r, status_name, event):
-    heading = '📅 Изменено время оказания услуги' if event == 'request.time_changed' else '🔔 Изменён статус заявки'
-    lines = [f'{heading} № {request_number(r.id)}', f'Услуга: {r.service_name_snapshot}',
-             f'Статус: {status_name}',
-             'Согласованное время: ' + (local_date(r.scheduled_at)+' (UTC+3)' if r.scheduled_at else 'уточняется')]
-    if r.agreed_price is not None:
-        lines.append('Согласованная стоимость: '+format_price(r.agreed_price))
-    if r.rejection_reason and r.status_code == 'rejected':
-        lines.append('Причина отказа: '+r.rejection_reason)
-    lines.extend(['', 'Подробности — в разделе «Мои заявки».'])
-    return '\n'.join(lines)
 
 
 async def recover_notifications(session, now):
@@ -131,7 +109,7 @@ async def message_for(session, n, config, now):
             if n.payload != {'slot':slot,'first':first,'repeat':config.repeat_minutes}:
                 return None
         return staff_message(r, n.event_type == 'request.reminder')
-    if n.event_type not in ('request.status_changed','request.time_changed'):
+    if n.event_type not in ('request.status_changed','request.time_changed','request.price_changed'):
         return None
     client = await session.scalar(select(User.id).where(User.id == r.client_id,
         User.telegram_id == n.recipient_telegram_id, User.is_active.is_(True)))
@@ -142,6 +120,16 @@ async def message_for(session, n, config, now):
     if n.event_type == 'request.time_changed':
         current = r.scheduled_at.astimezone(timezone.utc).isoformat() if r.scheduled_at else None
         if n.payload.get('scheduled_at') != current or status.is_terminal:
+            return None
+    if n.event_type == 'request.price_changed':
+        if status.is_terminal or 'agreed_price' not in n.payload:
+            return None
+        try:
+            value = n.payload['agreed_price']
+            offered = Decimal(value) if value is not None else None
+        except (InvalidOperation, TypeError, ValueError):
+            return None
+        if (offered is not None and not offered.is_finite()) or offered != r.agreed_price:
             return None
     return client_message(r, status.name, n.event_type)
 
@@ -154,12 +142,16 @@ class DeliveryClaim:
     locked_at: datetime
 
 
-async def reserve_one(session, config, now):
+async def reserve_one(session, config, now, *, preview=None):
     """Claim and validate a single message; caller commits before sending."""
-    n = await session.scalar(select(Notification).where(or_(
+    query = select(Notification).where(or_(
         and_(Notification.state == 'pending', Notification.next_attempt_at <= now),
         and_(Notification.state == 'processing', or_(Notification.locked_at.is_(None),
-            Notification.locked_at <= now-timedelta(minutes=2))))).order_by(Notification.next_attempt_at, Notification.id)
+            Notification.locked_at <= now-timedelta(minutes=2)))))
+    if preview is not None:
+        query = query.where(Notification.request_id > preview.after_request_id,
+                            Notification.recipient_telegram_id.in_(preview.recipients))
+    n = await session.scalar(query.order_by(Notification.next_attempt_at, Notification.id)
         .limit(1).with_for_update(skip_locked=True).execution_options(populate_existing=True))
     if n is None:
         return None
@@ -201,10 +193,10 @@ async def finish_delivery(session, claim, config, error, now):
     return True
 
 
-async def process_one(sessions, config, send, now=None):
+async def process_one(sessions, config, send, now=None, *, preview=None):
     """No database transaction or row lock is held during the bounded network call."""
     async with sessions.begin() as session:
-        claim = await reserve_one(session, config, now or datetime.now(timezone.utc))
+        claim = await reserve_one(session, config, now or datetime.now(timezone.utc), preview=preview)
     if claim is None:
         return False
     if claim is False:
@@ -215,7 +207,11 @@ async def process_one(sessions, config, send, now=None):
         n = await session.scalar(select(Notification).where(Notification.id == claim.id,
             Notification.state == 'processing', Notification.locked_at == claim.locked_at,
             Notification.attempts == claim.attempts))
+        if n is not None and preview is not None and (n.request_id <= preview.after_request_id or n.recipient_telegram_id not in preview.recipients):
+            raise RuntimeError('Preview notification not permitted')
         message = await message_for(session, n, config, datetime.now(timezone.utc)) if n else None
+    if preview is not None and claim.recipient not in preview.recipients:
+        raise RuntimeError('Preview recipient not permitted')
     if message is None:
         error = DeliveryError('obsolete_or_recipient_unavailable', permanent=True)
     else:

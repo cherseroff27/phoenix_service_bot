@@ -116,6 +116,7 @@ class ServiceRequest(TimestampMixin, Base):
     __tablename__ = "requests"
     __table_args__ = (
         CheckConstraint("priority IN ('urgent', 'normal')", name="priority"),
+        CheckConstraint("urgent_call_fee IS NULL OR (urgent_call_fee > 0 AND priority = 'urgent')", name="urgent_call_fee"),
         CheckConstraint("length(btrim(comment)) BETWEEN 1 AND 2000", name="comment_length"),
         CheckConstraint("agreed_price IS NULL OR agreed_price >= 0", name="agreed_price_nonnegative"),
         CheckConstraint("version >= 1", name="version_positive"),
@@ -127,6 +128,7 @@ class ServiceRequest(TimestampMixin, Base):
     dispatcher_id: Mapped[int | None] = mapped_column(ForeignKey("employees.id", ondelete="RESTRICT"), index=True)
     status_code: Mapped[str] = mapped_column(ForeignKey("request_statuses.code", ondelete="RESTRICT"))
     priority: Mapped[str] = mapped_column(String(20))
+    urgent_call_fee: Mapped[Decimal | None] = mapped_column(Numeric(12, 2))
     comment: Mapped[str] = mapped_column(Text)
     address: Mapped[str | None] = mapped_column(String(500))
     agreed_price: Mapped[Decimal | None] = mapped_column(Numeric(12, 2))
@@ -193,7 +195,7 @@ class Notification(Base):
 __all__ = [
     "Appointment", "Employee", "Notification", "RequestStatus", "RequestStatusHistory",
     "Service", "ServiceCategory", "ServiceRequest", "StaffSession", "User",
-    "LegalCompany", "LegalDraft", "LegalVersion", "LegalEvent", "RequestArchiveEvent",
+    "LegalCompany", "LegalDraft", "LegalVersion", "LegalEvent", "RequestArchiveEvent", "UrgentCallSettings",
 ]
 
 
@@ -258,3 +260,16 @@ class RequestArchiveEvent(Base):
     actor_id: Mapped[int] = mapped_column(ForeignKey('employees.id', ondelete='RESTRICT'))
     action: Mapped[str] = mapped_column(String(12))
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+
+
+class UrgentCallSettings(Base):
+    """Singleton fee configuration; absent row or NULL fee disables the paid option."""
+    __tablename__ = 'urgent_call_settings'
+    __table_args__ = (CheckConstraint('id = 1', name='singleton'),
+                      CheckConstraint('fee IS NULL OR fee > 0', name='fee_positive'),
+                      CheckConstraint('revision > 0', name='revision_positive'))
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=False)
+    fee: Mapped[Decimal | None] = mapped_column(Numeric(12, 2))
+    revision: Mapped[int] = mapped_column(Integer)
+    updated_by_id: Mapped[int] = mapped_column(ForeignKey('employees.id', ondelete='RESTRICT'))
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now(), onupdate=func.now())

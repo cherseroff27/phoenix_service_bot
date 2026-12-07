@@ -19,18 +19,30 @@ def test_invalid_full_name():
             validate_full_name(value)
 
 
-def test_valid_manual_phone():
-    assert validate_phone('79901234567') == '79901234567'
+@pytest.mark.parametrize('value', [
+    '79901234567', '+79901234567', '9901234567', '89901234567',
+    '+7 (990) 123-45-67', '990 123 45 67', '8 (990) 123-45-67',
+    '(990) 123-45-67', '  +7 990 123 45 67  ', '+7\u00a0990\u202f123-45-67',
+])
+def test_valid_manual_phone(value):
+    assert validate_phone(value) == '79901234567'
 
 
-def test_invalid_manual_phone():
-    for value in ('89901234567', '+79901234567', '7990123456', '7abcdefghij', '7１２３４５６７８９０'):
-        with pytest.raises(ValueError):
-            validate_phone(value)
+@pytest.mark.parametrize('value', [
+    '', '799012345', '799012345678', '7abcdefghij', '7１２３４５６７８９０',
+    '+19901234567', '+89901234567', '+9901234567', '99901234567',
+    '7+9901234567', '++79901234567', '+7 (990 123-45-67',
+    '+7 (990) 123-45-67 доб. 1', 'Телефон: 79901234567',
+    '79901234567 / 79901234568', '79901234567-',
+])
+def test_invalid_manual_phone(value):
+    with pytest.raises(ValueError):
+        validate_phone(value)
 
 
-def test_own_contact():
-    assert validate_contact('+7 (990) 123-45-67', 123, 123) == '79901234567'
+@pytest.mark.parametrize('value', ['+7 (990) 123-45-67', '79901234567', '9901234567', '89901234567'])
+def test_own_contact(value):
+    assert validate_contact(value, 123, 123) == '79901234567'
 
 
 def test_foreign_or_unverified_contact():
@@ -49,11 +61,11 @@ async def test_profile_creation_repeat_and_edit():
             assert database == settings.test_postgres_db and database != settings.postgres_db
             assert database.endswith('_test_db')
             try:
-                user = await save_profile(session, telegram_id=telegram_id, full_name='Иванов Иван', phone='79901234567', phone_source='manual')
-                assert user is not None and user.is_active
+                user = await save_profile(session, telegram_id=telegram_id, full_name='Иванов Иван', phone='+7 (990) 123-45-67', phone_source='manual')
+                assert user is not None and user.is_active and user.phone == '79901234567'
                 repeated = await save_profile(session, telegram_id=telegram_id, full_name='Петров Пётр', phone='79901234568', phone_source='manual')
                 assert repeated.id == user.id and repeated.full_name == 'Иванов Иван'
-                changed = await save_profile(session, telegram_id=telegram_id, full_name='Петров Пётр', phone='79901234568', phone_source='telegram_contact', editing=True)
+                changed = await save_profile(session, telegram_id=telegram_id, full_name='Петров Пётр', phone='9901234568', phone_source='manual', editing=True)
                 assert changed.id == user.id and changed.phone == '79901234568'
                 assert (await get_user(session, telegram_id)).full_name == 'Петров Пётр'
             finally:

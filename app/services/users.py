@@ -21,15 +21,24 @@ def validate_full_name(value: str) -> str:
 
 
 def validate_phone(value: str) -> str:
-    if not re.fullmatch(r'7[0-9]{10}', value.strip()):
-        raise ValueError('Введите 11 цифр, начиная с 7. Например: 79901234567.')
-    return value.strip()
+    """Normalize a Russian phone number to the existing 7XXXXXXXXXX storage format."""
+    value = value.strip()
+    # Only known phone formatting characters are allowed; never extract a number
+    # from free text, extensions, multiple numbers or another country code.
+    error = 'Введите номер телефона: +79901234567, 79901234567, 89901234567 или 9901234567.'
+    if not re.fullmatch(r'\+?(?:[0-9]|\()[0-9() \u00a0\u202f-]*[0-9]', value):
+        raise ValueError(error)
+    compact = re.sub(r'[ \u00a0\u202f-]', '', value)
+    if not re.fullmatch(r'(?:\+7|7|8)?(?:\([0-9]{3}\)|[0-9]{3})[0-9]{7}', compact):
+        raise ValueError(error)
+    digits = re.sub(r'[+()]', '', compact)
+    return '7' + digits[-10:]
 
 
 def validate_contact(phone: str, contact_user_id: int | None, sender_id: int) -> str:
     if contact_user_id is None or contact_user_id != sender_id:
         raise ValueError('Это не подтверждённый контакт вашего аккаунта. Введите номер вручную.')
-    return validate_phone(re.sub(r'[\s()+-]', '', phone))
+    return validate_phone(phone)
 
 
 async def get_user(session: AsyncSession, telegram_id: int) -> User | None:

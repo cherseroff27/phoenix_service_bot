@@ -1,0 +1,8 @@
+{% extends 'base.html' %}{% block content %}
+<div class="heading"><div><h1>Внеочередной вызов мастера</h1><p class="muted">Дополнительная опция, независимо от информационного приоритета заявки.</p></div></div>
+{% if error %}<p class="error" role="alert">{{ error }}</p>{% elif saved %}<p class="success" role="status">Настройки сохранены.</p>{% endif %}
+<section class="panel"><h2>{{ 'Опция доступна' if settings and settings.fee is not none else 'Опция отключена' }}</h2>
+<p>«Срочно» означает приоритет обработки диспетчером и не требует доплаты. Платный внеочередной вызов клиент выбирает отдельно. Возможность переноса работ и итоговую стоимость согласует диспетчер.</p>
+<form method="post" action="/urgent-call" class="stack"><input type="hidden" name="csrf" value="{{ csrf }}"><input type="hidden" name="revision" value="{{ settings.revision if settings else 0 }}">
+<label>Доплата за один внеочередной вызов, ₽<input name="fee" inputmode="decimal" maxlength="13" value="{{ settings.fee if settings and settings.fee is not none else '' }}" placeholder="Например, 1500"></label><p class="muted">Пустое поле отключает опцию. Новая стоимость применяется только к новым заявкам. Ранее выбранные суммы не меняются.</p><button type="submit">Сохранить настройки</button></form></section>
+{% endblock %}

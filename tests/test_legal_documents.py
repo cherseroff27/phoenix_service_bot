@@ -151,7 +151,7 @@ def test_real_legal_migration_graph():
     from pathlib import Path
     from scripts.rehearse_migration import migration_path
     config=Path(__file__).resolve().parents[1]/'alembic.ini'
-    assert migration_path(config,'20261205_02','20261207_02')==['20261207_01','20261207_02']
+    assert migration_path(config,'20261205_02','20261207_03')==['20261207_01','20261207_02','20261207_03']
 
 
 async def test_publication_snapshot_uses_server_data(monkeypatch):

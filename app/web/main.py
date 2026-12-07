@@ -18,7 +18,7 @@ from starlette.middleware.sessions import SessionMiddleware
 
 from app.config import get_settings
 from app.database.session import create_engine, create_session_factory
-from app.services import dispatch, dispatch_actions, employees, catalog_admin, schedule, notification_links, web_auth, request_archive
+from app.services import dispatch, dispatch_actions, employees, catalog_admin, schedule, notification_links, web_auth, request_archive, urgent_call
 from app.services.catalog import PAGE_SIZE as BOT_CATALOG_PAGE_SIZE, format_price
 from app.services.passwords import MAX_PASSWORD_LENGTH, MIN_PASSWORD_LENGTH, hash_password, verify_password
 from app.services.requests import ENTERPRISE_TZ, local_date, local_datetime_input, request_number
@@ -675,6 +675,38 @@ def create_app(secret_key: str, *, session_factory=None, secure_cookie=False) ->
                 executors=executors, selected_employee=employee_id, day=selected.isoformat(),
                 day_label=selected.strftime('%d.%m.%Y'), previous=day_url(selected-timedelta(days=1)),
                 following=day_url(selected+timedelta(days=1)), today=day_url(datetime.now(ENTERPRISE_TZ).date()))
+
+    @app.get('/urgent-call')
+    async def urgent_call_page(request: Request):
+        async with app.state.sessions() as session:
+            employee = await current_employee(request, session)
+            if employee is None:
+                return RedirectResponse('/login', status_code=303)
+            if employee.role != 'admin':
+                raise HTTPException(403, 'Доступ запрещён.')
+            settings = await urgent_call.get_settings(session)
+            return render(request, 'urgent_call.html', employee=employee, settings=settings, saved=request.query_params.get('saved') == '1', error=None)
+
+    @app.post('/urgent-call')
+    async def urgent_call_save(request: Request, csrf: str = Form(...), revision: int = Form(...), fee: str = Form('')):
+        async with app.state.sessions() as session:
+            employee = await current_employee(request, session)
+            if employee is None:
+                return RedirectResponse('/login', status_code=303)
+            if employee.role != 'admin':
+                raise HTTPException(403, 'Доступ запрещён.')
+            check_csrf(request, csrf)
+            try:
+                await urgent_call.save_settings(session, actor_id=employee.id, expected_revision=revision, raw_fee=fee)
+                await session.commit()
+            except urgent_call.UrgentCallError as exc:
+                await session.rollback()
+                employee = await current_employee(request, session)
+                if employee is None or employee.role != 'admin':
+                    raise HTTPException(403, 'Доступ запрещён.')
+                settings = await urgent_call.get_settings(session)
+                return render(request, 'urgent_call.html', employee=employee, settings=settings, error=str(exc), saved=False, status_code=400)
+        return RedirectResponse('/urgent-call?saved=1', status_code=303)
 
     from app.web.legal_routes import register_legal_routes
     register_legal_routes(app, templates, render, current_employee, check_csrf)
