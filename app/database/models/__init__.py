@@ -193,4 +193,55 @@ class Notification(Base):
 __all__ = [
     "Appointment", "Employee", "Notification", "RequestStatus", "RequestStatusHistory",
     "Service", "ServiceCategory", "ServiceRequest", "StaffSession", "User",
+    "LegalCompany", "LegalDraft", "LegalVersion", "LegalEvent",
 ]
+
+
+class LegalCompany(Base):
+    __tablename__ = 'legal_company'
+    __table_args__ = (CheckConstraint('id = 1', name='singleton'), CheckConstraint('revision > 0', name='revision_positive'))
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=False)
+    fields: Mapped[dict] = mapped_column(JSONB)
+    revision: Mapped[int] = mapped_column(Integer)
+    updated_by_id: Mapped[int] = mapped_column(ForeignKey('employees.id', ondelete='RESTRICT'))
+
+
+class LegalDraft(Base):
+    __tablename__ = 'legal_drafts'
+    __table_args__ = (CheckConstraint("kind IN ('terms', 'privacy', 'consent')", name='kind'),
+                      CheckConstraint('revision > 0', name='revision_positive'))
+    kind: Mapped[str] = mapped_column(String(20), primary_key=True)
+    template: Mapped[str] = mapped_column(Text)
+    revision: Mapped[int] = mapped_column(Integer)
+    updated_by_id: Mapped[int] = mapped_column(ForeignKey('employees.id', ondelete='RESTRICT'))
+
+
+class LegalVersion(Base):
+    __tablename__ = 'legal_versions'
+    __table_args__ = (CheckConstraint("kind IN ('terms', 'privacy', 'consent')", name='kind'),
+                      CheckConstraint('number > 0', name='number_positive'),
+                      Index('uq_legal_versions_kind_number', 'kind', 'number', unique=True))
+    id: Mapped[int] = mapped_column(BigInteger, primary_key=True)
+    kind: Mapped[str] = mapped_column(String(20))
+    number: Mapped[int] = mapped_column(Integer)
+    body: Mapped[str] = mapped_column(Text)
+    content_hash: Mapped[str] = mapped_column(String(64))
+    company_snapshot: Mapped[dict] = mapped_column(JSONB)
+    template_snapshot: Mapped[str] = mapped_column(Text)
+    published_by_id: Mapped[int] = mapped_column(ForeignKey('employees.id', ondelete='RESTRICT'))
+    published_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+
+
+class LegalEvent(Base):
+    """Reserved for the subsequent consent flow; pre-registration identity is Telegram ID."""
+    __tablename__ = 'legal_events'
+    __table_args__ = (CheckConstraint('telegram_id > 0', name='telegram_id_positive'),
+                      CheckConstraint("event_type IN ('accept', 'acknowledge', 'decline', 'withdraw')", name='event_type'),
+                      Index('ix_legal_events_telegram_version', 'telegram_id', 'document_version_id', 'id'))
+    id: Mapped[int] = mapped_column(BigInteger, primary_key=True)
+    telegram_id: Mapped[int] = mapped_column(BigInteger)
+    document_version_id: Mapped[int] = mapped_column(ForeignKey('legal_versions.id', ondelete='RESTRICT'))
+    event_type: Mapped[str] = mapped_column(String(20))
+    method: Mapped[str] = mapped_column(String(30))
+    idempotency_key: Mapped[str] = mapped_column(String(128), unique=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())

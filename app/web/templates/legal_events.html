@@ -1,0 +1,8 @@
+{% extends 'base.html' %}{% block title %}Реестр подтверждений | Феникс{% endblock %}{% block content %}
+<a class="back" href="/documents">← Документы</a><h1>Реестр пользовательских подтверждений</h1>
+<p class="muted">История событий, не список действующих согласий. Отказ от новой редакции не является автоматическим отзывом ранее предоставленного согласия.</p>
+<form method="get" action="/documents/events" class="panel"><label for="telegram_id">Telegram ID</label><input id="telegram_id" name="telegram_id" value="{{ telegram_id }}" inputmode="numeric" maxlength="19"><button type="submit">Найти</button> <a href="/documents/events">Сбросить</a></form>
+<section class="panel"><p><a class="button secondary" href="/documents/events?telegram_id={{ telegram_id }}{% if before %}&amp;before={{ before }}{% endif %}&amp;export=csv">Выгрузить эту страницу (CSV)</a></p><div class="legal-events-table"><table><thead><tr><th>Дата и время (UTC)</th><th>Пользователь</th><th>Документ</th><th>Событие</th><th>Способ</th></tr></thead><tbody>
+{% for event,version,user in rows %}<tr><td>{{ event.created_at.strftime('%d.%m.%Y %H:%M:%S %z') }}</td><td>{% if user %}{{ user.full_name }}<br>{% else %}До регистрации<br>{% endif %}{{ event.telegram_id }}</td><td><a href="/legal/{{ version.kind }}/{{ version.number }}">{{ kinds[version.kind] }} · №{{ version.number }}</a><br><small class="muted">SHA-256: {{ version.content_hash }}</small></td><td>{{ labels[event.event_type] }}</td><td>{{ event.method }}</td></tr>{% else %}<tr><td colspan="5">Подтверждений пока нет.</td></tr>{% endfor %}</tbody></table></div>
+{% if next_before %}<p><a href="/documents/events?telegram_id={{ telegram_id }}&amp;before={{ next_before }}">Следующая страница →</a></p>{% endif %}</section>
+{% endblock %}

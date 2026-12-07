@@ -29,6 +29,7 @@
     {% if employee.role == 'admin' %}
     <p class="nav-label">Управление</p>
     <a href="/catalog" {% if request.url.path.startswith('/catalog') %}aria-current="page"{% endif %}>Каталог услуг</a>
+    <a href="/documents" {% if request.url.path.startswith('/documents') %}aria-current="page"{% endif %}>Документы</a>
     <a href="/employees" {% if request.url.path.startswith('/employees') %}aria-current="page"{% endif %}>Сотрудники</a>
     {% endif %}
   </nav>

@@ -227,12 +227,13 @@ def test_same_schema_transition_after_migration(tmp_path, monkeypatch):
 def test_candidate_graph_code_executes_on_actual_alembic(tmp_path, monkeypatch):
     import subprocess
     import sys
-    import shutil
-    root = Path(u.__file__).resolve().parents[1]
-    shutil.copyfile(root/'alembic.ini', tmp_path/'alembic.ini')
-    shutil.copytree(root/'migrations', tmp_path/'migrations', ignore=shutil.ignore_patterns('__pycache__'))
-    (tmp_path/'migrations/versions/new.py').write_text(
-        f'revision={AFTER!r}\ndown_revision={BEFORE!r}\nbranch_labels=None\ndepends_on=None\n')
+    # Synthetic graph must remain independent of future real project revisions.
+    (tmp_path/'alembic.ini').write_text('[alembic]\nscript_location = %(here)s/migrations\n')
+    versions = tmp_path/'migrations'/'versions'
+    versions.mkdir(parents=True)
+    for rev,parent in [('20261205_01',None),(BEFORE,'20261205_01'),(AFTER,BEFORE)]:
+        (versions/f'{rev}.py').write_text(
+            f'revision={rev!r}\ndown_revision={parent!r}\nbranch_labels=None\ndepends_on=None\n')
     monkeypatch.setattr(u,'candidate_command',lambda release, tag, *args: subprocess.run(
         [sys.executable,*args],cwd=tmp_path,check=True,stdout=subprocess.PIPE,stderr=subprocess.PIPE))
     u.validate_chain(tmp_path,'candidate',BEFORE,AFTER)

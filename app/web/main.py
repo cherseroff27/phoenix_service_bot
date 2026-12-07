@@ -620,6 +620,8 @@ def create_app(secret_key: str, *, session_factory=None, secure_cookie=False) ->
                 day_label=selected.strftime('%d.%m.%Y'), previous=day_url(selected-timedelta(days=1)),
                 following=day_url(selected+timedelta(days=1)), today=day_url(datetime.now(ENTERPRISE_TZ).date()))
 
+    from app.web.legal_routes import register_legal_routes
+    register_legal_routes(app, templates, render, current_employee, check_csrf)
     return app
 
 
