@@ -9,11 +9,11 @@ from aiogram.fsm.context import FSMContext
 from aiogram.filters import StateFilter
 from aiogram.types import CallbackQuery, ErrorEvent, Message
 
-from app.bot import keyboards as kb
+from app.bot import keyboards as kb, legal_flow
 from app.bot.handlers.catalog import button, edit_view, markup
 from app.bot.states import RequestDraft
 from app.database.models import RequestStatus
-from app.services import catalog, requests
+from app.services import catalog, requests, legal_consents as consents
 from app.services.users import get_user
 
 logger = logging.getLogger(__name__)
@@ -78,6 +78,9 @@ async def request_callback(query: CallbackQuery, state: FSMContext, session_fact
     listing = re.fullmatch(r'req:l:([0-9]{1,9})', data)
     detail = re.fullmatch(r'req:d:([0-9]{1,19}):([0-9]{1,9})', data)
     if start and current is None and 0 < int(start[1]) <= 2**63 - 1:
+        if not await legal_flow.require(message, state, session_factory, query.from_user.id, continuation='order'):
+            await query.answer()
+            return
         async with session_factory() as session:
             service = await catalog.get_service(session, int(start[1]))
         if service is None:
@@ -93,6 +96,9 @@ async def request_callback(query: CallbackQuery, state: FSMContext, session_fact
         return
     draft = await state.get_data()
     if priority and current == RequestDraft.priority.state and draft.get('key') == priority[1]:
+        if not await legal_flow.require(message, state, session_factory, query.from_user.id, continuation='order'):
+            await query.answer()
+            return
         await state.update_data(priority=priority[2])
         await state.set_state(RequestDraft.comment)
         await query.answer()
@@ -102,12 +108,16 @@ async def request_callback(query: CallbackQuery, state: FSMContext, session_fact
     if confirm and current == RequestDraft.confirm.state and draft.get('key') == confirm[2]:
         await query.answer()
         if confirm[1] == 'edit':
+            if not await legal_flow.require(message, state, session_factory, query.from_user.id, continuation='order'):
+                return
             await state.set_state(RequestDraft.comment)
             await edit_view(message, 'Укажите новый комментарий.', None)
             await message.answer('Опишите задачу:', reply_markup=kb.keyboard([kb.CANCEL]))
             return
         try:
             async with session_factory.begin() as session:
+                if not await consents.eligible(session, query.from_user.id, protect_write=True):
+                    raise requests.RequestError('Необходимо подтвердить актуальные документы.')
                 request = await requests.create_request(session, telegram_id=query.from_user.id,
                     service_id=draft['service_id'], priority=draft['priority'],
                     comment=draft['comment'], idempotency_key=UUID(hex=draft['idempotency_key']))
@@ -115,6 +125,8 @@ async def request_callback(query: CallbackQuery, state: FSMContext, session_fact
                 number, name = requests.request_number(request.id), status.name
         except requests.RequestError as exc:
             await state.clear()
+            if not await legal_flow.require(message, state, session_factory, query.from_user.id, continuation='order'):
+                return
             await message.answer(str(exc), reply_markup=kb.main_keyboard())
             return
         # Commit before confirmation; retry uses the same key if sending fails.
@@ -152,6 +164,8 @@ async def receive_comment(message: Message, state: FSMContext, session_factory):
     if not await active_user(session_factory, message.from_user.id):
         await state.clear()
         await message.answer('Профиль недоступен. Используйте /start.')
+        return
+    if not await legal_flow.require(message, state, session_factory, message.from_user.id, continuation='order'):
         return
     try:
         comment = requests.validate_comment(message.text)

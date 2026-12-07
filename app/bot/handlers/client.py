@@ -3,13 +3,14 @@ import logging
 from aiogram import F, Router
 from aiogram.filters import Command, CommandStart, StateFilter
 from aiogram.fsm.context import FSMContext
-from aiogram.types import ErrorEvent, Message, ReplyKeyboardRemove
+from aiogram.types import CallbackQuery, ErrorEvent, Message, ReplyKeyboardRemove
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
-from app.bot import keyboards as kb
+from app.bot import keyboards as kb, legal_flow
 from app.bot.states import Registration
 from app.bot.handlers.catalog import open_catalog
 from app.bot.handlers.requests import show_requests
+from app.services import legal, legal_consents as consents
 from app.services.users import get_user, save_profile, validate_contact, validate_full_name, validate_phone
 
 logger = logging.getLogger(__name__)
@@ -52,7 +53,8 @@ async def start(message: Message, state: FSMContext, session_factory: async_sess
     await state.clear()
     user = await current_user(message, session_factory)
     if user is None:
-        await begin_registration(message, state)
+        if await legal_flow.require(message, state, session_factory, message.from_user.id, continuation="register"):
+            await begin_registration(message, state)
     elif not user.is_active:
         await message.answer('Доступ к профилю ограничен. Обратитесь в диспетчерскую.', reply_markup=ReplyKeyboardRemove())
     else:
@@ -85,8 +87,102 @@ async def staff_link(message: Message):
         + code + '\n\nПередайте код лично администратору. Не публикуйте его.')
 
 
+@router.message(Command('legal'))
+@router.message(F.text == kb.LEGAL)
+async def legal_menu(message: Message, state: FSMContext, session_factory):
+    if await state.get_state() is not None:
+        await message.answer('Сначала завершите или отмените текущее действие (/cancel).')
+        return
+    await legal_flow.show_menu(message, state, session_factory, message.from_user.id)
+
+
+@router.callback_query(F.data.startswith('legal:view:'))
+@router.callback_query(F.data == 'legal:withdraw')
+async def legal_document(query: CallbackQuery, state: FSMContext, session_factory):
+    if not isinstance(query.message, Message) or query.message.chat.type != 'private' or query.message.chat.id != query.from_user.id:
+        await query.answer('Документы доступны в личном чате.')
+        return
+    if await state.get_state() is not None:
+        await query.answer('Завершите или отмените текущее действие.', show_alert=True)
+        return
+    withdraw = query.data == 'legal:withdraw'
+    kind = 'consent' if withdraw else query.data.removeprefix('legal:view:')
+    if kind not in legal.KINDS:
+        await query.answer('Документ не найден.')
+        return
+    await query.answer()
+    async with session_factory() as session:
+        version = await (consents.active_consent(session, query.from_user.id) if withdraw else legal.current_version(session, kind))
+        if version is None:
+            await query.message.answer('Документ или действующее согласие не найдено.')
+            return
+    await legal_flow.present(query.message, state, version, withdraw=withdraw)
+
+
+@router.callback_query(F.data == 'legal:status')
+async def legal_status(query: CallbackQuery, state: FSMContext, session_factory):
+    if not isinstance(query.message, Message) or query.message.chat.type != 'private' or query.message.chat.id != query.from_user.id:
+        await query.answer('Доступно только в личном чате.')
+        return
+    await query.answer()
+    async with session_factory() as session:
+        content = await legal_flow.status_text(session, query.from_user.id)
+    await query.message.answer(content, parse_mode=None)
+
+
+@router.callback_query(F.data.startswith('legal:act:'))
+async def legal_decision(query: CallbackQuery, state: FSMContext, session_factory):
+    if not isinstance(query.message, Message) or query.message.chat.type != 'private' or query.message.chat.id != query.from_user.id:
+        await query.answer('Доступно только в личном чате.')
+        return
+    parts = query.data.split(':')
+    prompt = (await state.get_data()).get('legal_prompt')
+    if (await state.get_state() is not None or len(parts) != 4 or not prompt or
+            parts[2] != prompt['nonce'] or parts[3] not in prompt['actions']):
+        await query.answer('Кнопка устарела. Откройте /legal или /start.', show_alert=True)
+        return
+    action = parts[3]
+    await query.answer()
+    try:
+        async with session_factory.begin() as session:
+            await consents.record(session, query.from_user.id, prompt['version_id'], action,
+                                  'tg:' + query.id)
+    except legal.LegalError as exc:
+        await state.clear()
+        await query.message.answer(str(exc))
+        return
+    await state.clear()
+    if action == 'withdraw':
+        await query.message.answer('Отзыв зафиксирован. Обработка данных на иных законных основаниях может продолжаться. По вопросам удаления данных обратитесь к оператору.')
+        return
+    if action == 'decline':
+        text = ('Отказ зафиксирован. Он не препятствует оформлению заявки. Если вы ранее предоставляли согласие, для его отзыва используйте /legal.'
+                if prompt['kind'] == 'consent' else
+                'Отказ зафиксирован. Вы можете вернуться к документам через /legal. Ранее созданные заявки доступны через /menu.')
+        await query.message.answer(text)
+        return
+    await query.message.answer('Подтверждение сохранено.')
+    if prompt['continuation'] == 'register':
+        if await legal_flow.require(query.message, state, session_factory, query.from_user.id, continuation='register'):
+            async with session_factory() as session:
+                user = await get_user(session, query.from_user.id)
+            if user is None:
+                await begin_registration(query.message, state)
+            elif user.is_active:
+                await show_main(query.message)
+    elif prompt['continuation'] == 'order':
+        if await legal_flow.require(query.message, state, session_factory, query.from_user.id, continuation='order'):
+            await query.message.answer('Документы подтверждены. Повторно выберите услугу.', reply_markup=kb.main_keyboard())
+    elif prompt['continuation'] == 'edit':
+        if await legal_flow.require(query.message, state, session_factory, query.from_user.id, continuation='edit'):
+            await begin_registration(query.message, state, editing=True)
+
+
 @router.message(Registration.full_name, F.text)
-async def receive_name(message: Message, state: FSMContext):
+async def receive_name(message: Message, state: FSMContext, session_factory):
+    data = await state.get_data()
+    if not await legal_flow.require(message, state, session_factory, message.from_user.id, continuation='edit' if data.get('editing') else 'register'):
+        return
     try:
         name = validate_full_name(message.text)
     except ValueError as exc:
@@ -105,13 +201,21 @@ async def name_retry(message: Message):
 async def finish(message: Message, state: FSMContext, session_factory: async_sessionmaker[AsyncSession], phone: str, source: str):
     data = await state.get_data()
     if not data.get('full_name'):
-        await begin_registration(message, state, editing=bool(data.get('editing')))
+        if await legal_flow.require(message, state, session_factory, message.from_user.id, continuation='edit' if data.get('editing') else 'register'):
+            await begin_registration(message, state, editing=bool(data.get('editing')))
         return
     async with session_factory.begin() as session:
-        user = await save_profile(session, telegram_id=message.from_user.id,
+        allowed = await consents.eligible(session, message.from_user.id, protect_write=True)
+        if allowed:
+            user = await save_profile(session, telegram_id=message.from_user.id,
                                   full_name=data['full_name'], phone=phone,
                                   phone_source=source, editing=bool(data.get('editing')))
-        active = user is not None and user.is_active
+            active = user is not None and user.is_active
+    if not allowed:
+        await state.clear()
+        if await legal_flow.require(message, state, session_factory, message.from_user.id, continuation='edit' if data.get('editing') else 'register'):
+            await begin_registration(message, state, editing=bool(data.get('editing')))
+        return
     await state.clear()
     if not active:
         await message.answer('Профиль недоступен. Обратитесь в диспетчерскую.', reply_markup=ReplyKeyboardRemove())
@@ -148,7 +252,8 @@ async def phone_retry(message: Message):
 async def menu_action(message: Message, state: FSMContext, session_factory: async_sessionmaker[AsyncSession]):
     user = await current_user(message, session_factory)
     if user is None:
-        await begin_registration(message, state)
+        if await legal_flow.require(message, state, session_factory, message.from_user.id, continuation='register'):
+            await begin_registration(message, state)
         return
     if not user.is_active:
         await message.answer('Доступ ограничен.', reply_markup=ReplyKeyboardRemove())
@@ -157,7 +262,8 @@ async def menu_action(message: Message, state: FSMContext, session_factory: asyn
         await message.answer(f'👤 Ваш профиль\n\nФИО: {user.full_name}\nТелефон: {user.phone}',
                              reply_markup=kb.keyboard([kb.EDIT], [kb.BACK]))
     elif message.text == kb.EDIT:
-        await begin_registration(message, state, editing=True)
+        if await legal_flow.require(message, state, session_factory, message.from_user.id, continuation='edit'):
+            await begin_registration(message, state, editing=True)
     elif message.text == kb.CATALOG:
         await open_catalog(message, session_factory)
     elif message.text == kb.REQUESTS:

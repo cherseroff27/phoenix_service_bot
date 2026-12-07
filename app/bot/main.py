@@ -39,6 +39,7 @@ async def main() -> None:
             if info.url:
                 raise RuntimeError('Webhook is configured; use a dedicated polling test bot')
             await bot.set_my_commands([BotCommand(command='start', description='Главное меню'),
+                                       BotCommand(command='legal', description='Документы сервиса'),
                                        BotCommand(command='cancel', description='Отменить действие')])
             logger.info('Phoenix bot started (polling)')
             await dp.start_polling(bot, session_factory=create_session_factory(engine),
