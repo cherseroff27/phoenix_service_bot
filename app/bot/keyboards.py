@@ -4,6 +4,7 @@ CATALOG = '📋 Каталог услуг'
 REQUESTS = '📦 Мои заявки'
 PROFILE = '👤 Мой профиль'
 CONTACT = '☎️ Связаться с нами'
+LEGAL = '📄 Документы'
 EDIT = '✏️ Изменить профиль'
 CANCEL = 'Отмена'
 BACK = '🏠 Главное меню'
@@ -15,7 +16,7 @@ def keyboard(*rows: list[str]) -> ReplyKeyboardMarkup:
 
 
 def main_keyboard() -> ReplyKeyboardMarkup:
-    return keyboard([CATALOG], [REQUESTS, PROFILE], [CONTACT])
+    return keyboard([CATALOG], [REQUESTS, PROFILE], [CONTACT, LEGAL])
 
 
 def phone_keyboard() -> ReplyKeyboardMarkup:
