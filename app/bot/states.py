@@ -10,4 +10,5 @@ class Registration(StatesGroup):
 class RequestDraft(StatesGroup):
     priority = State()
     comment = State()
+    materials = State()
     confirm = State()

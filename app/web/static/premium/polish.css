@@ -1,0 +1,24 @@
+/* Shared final polish; scoped to the premium shell. */
+.ph-shell{--ph-header-height:69px;--ph-studio-toolbar-height:130px}
+.ph-shell #workspace :is(input,textarea,select,button,a,summary){scroll-margin-block-start:calc(var(--ph-header-height) + 12px);scroll-margin-block-end:20px}
+.ph-shell .studio-toolbar{top:calc(var(--ph-header-height) + 1px)}
+.ph-shell .ph-studio[data-js=true] .studio-mobile-tabs{top:calc(var(--ph-header-height) + var(--ph-studio-toolbar-height) + 5px)}
+.ph-shell .ph-tooltip{max-height:calc(100dvh - 16px);overflow:auto;overscroll-behavior:contain}
+.ph-shell .pd-drawer-body,.ph-shell .ps-dialog,.ph-shell .studio-panel-body,.ph-shell .studio-canvas-body{overscroll-behavior:contain}
+.ph-shell:has(dialog[open]){overflow:hidden}
+.ph-shell .pd-drawer[open],.ph-shell .ps-dialog[open]{overscroll-behavior:contain}
+.ph-shell [data-loading=true]{display:flex;align-items:center;gap:10px;color:var(--ph-muted);background:#edf1f5;border-color:var(--ph-line)}
+.ph-shell [data-loading=true]::before{content:'';flex:none;width:16px;height:16px;border:2px solid #aeb9c5;border-top-color:var(--ph-orange);border-radius:50%;animation:ph-loading .8s linear infinite}
+@keyframes ph-loading{to{transform:rotate(360deg)}}
+.ph-shell .ps-dialog [data-result][data-loading=true]{color:var(--ph-ink);background:#edf1f5}
+.ph-shell .pd-drawer-body #pd-drawer-message[data-loading=true]{background:#edf1f5;border-color:var(--ph-line)}
+.ph-shell .pd-drawer-footer [data-drawer-reload]{border-color:#e8b99a;color:#983b10}
+@media (max-width:900px){
+ .ph-shell[data-shell-js=true][data-mobile-nav=true] .ph-sidebar{top:var(--ph-header-height);overscroll-behavior:contain;animation:ph-nav-enter var(--ph-fast) ease-out}
+ .ph-shell :is(input,select,textarea):not([type=checkbox]):not([type=radio]):not([type=hidden]){font-size:16px}
+ .ph-shell :is(.pd-drawer .ph-help-button,.ph-help-button,.studio-mobile-tabs button,.studio-actions button,.studio-tool-nav a){min-height:44px}
+}
+@keyframes ph-nav-enter{from{transform:translateX(-12px);opacity:0}to{transform:translateX(0);opacity:1}}
+/* On a shallow viewport two stacked sticky toolbars would obscure the editor. */
+@media(max-height:600px){.ph-shell .studio-mobile-tabs{position:static!important}.ph-shell .studio-toolbar{position:static}.ph-shell .ps-dialog{max-height:calc(100dvh - 20px)}}
+@media(prefers-reduced-motion:reduce){.ph-shell [data-loading=true]::before{animation:none}.ph-shell .pd-drawer[open],.ph-shell[data-shell-js=true][data-mobile-nav=true] .ph-sidebar{animation:none}}

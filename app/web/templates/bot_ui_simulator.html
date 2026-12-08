@@ -1,23 +1,19 @@
-{% extends 'base.html' %}
-{% block head %}<link rel="stylesheet" href="{{ url_for('static', path='bot-ui.css') }}">{% endblock %}
-{% block content %}
-<div class="heading"><div><h1>Симулятор Telegram-бота</h1><p class="muted">Сохранённый черновик №{{ draft.revision }} · Только демонстрация</p></div><a href="/bot-ui">Вернуться к редактору</a></div>
-<section class="panel"><p><strong>Безопасная проверка:</strong> вымышленные данные, никаких сообщений Telegram, настоящих заявок, изменений профиля или юридических согласий. Несохранённые изменения редактора не учитываются. Для обновления черновика перезагрузите страницу.</p>
-<p class="muted">Симулятор проверяет оформление и примерные переходы, а не работу настоящих обработчиков. Новые заявки не добавляются в демонстрационную историю. Тексты юридических документов заменены заглушками. Исторические заявки могут содержать доплату даже при отключённом тарифе.</p></section>
-<div class="bot-ui-sim-grid" data-ui-simulator data-graphs="{{ graphs|tojson|forceescape }}" data-media-keys="{{ media_keys|default([])|tojson|forceescape }}" data-revision="{{ draft.revision }}">
-<section class="panel stack"><h2>Сценарий проверки</h2>
+{% extends 'bot_ui_tools.html' %}
+{% from 'premium/components.html' import help with context %}
+{% block tool_title %}Симулятор Telegram-бота{% endblock %}
+{% block tool_actions %}<a class="studio-link" href="/bot-ui">К редактору</a><a class="studio-link" href="/bot-ui/versions">Публикация</a>{% endblock %}
+{% block tool_content %}
+<div class="studio-tool-banner"><strong>Безопасная демонстрация</strong><span>Вымышленные данные. Сообщения, заявки и согласия не создаются. Используется сохранённый черновик.</span><details><summary>Ограничения симуляции</summary><p>Симулятор проверяет оформление и примерные переходы, а не работу настоящих обработчиков. Новые заявки не добавляются в демонстрационную историю. Тексты юридических документов заменены заглушками. Исторические заявки могут содержать доплату даже при отключённом тарифе. Чтобы увидеть изменения сохранённого черновика, перезагрузите страницу.</p></details></div>
+<div class="studio-tools-grid studio-simulation" data-ui-simulator data-graphs="{{ graphs|tojson|forceescape }}" data-media-keys="{{ media_keys|default([])|tojson|forceescape }}" data-revision="{{ draft.revision }}">
+<section class="studio-panel"><div class="studio-panel-heading"><h2>Сценарий проверки</h2>{{ help('sim-scenario-help','Сценарий','Выберите начальный экран и тестовый тариф. Переключение начинает новый сценарий и очищает журнал.',shell_vendor_ready) }}</div><div class="studio-panel-body">
 <label>Начальный экран<select data-sim-start>{% for key,title in graphs.paid.starts.items() %}<option value="{{ key }}">{{ title }}</option>{% endfor %}</select></label>
 <label>Тестовый тариф<select data-sim-mode><option value="paid">Включён: 1 500 ₽</option><option value="free">Отключён</option></select></label>
-<div class="bot-ui-save"><button type="button" data-sim-reset>Начать сценарий заново</button><button type="button" class="secondary" data-sim-back disabled>Назад по переходам</button></div>
-<p class="muted">Используйте кнопки в макете телефона. Для ввода данных предусмотрены отдельные тестовые действия. Реальный ввод персональных данных не нужен.</p>
-<h3>Журнал переходов</h3><ol data-sim-trail class="bot-ui-sim-trail"></ol>
-<p class="muted" data-sim-location role="status" aria-live="polite"></p>
-<p><a data-sim-edit href="/bot-ui">Редактировать текущий экран</a></p>
-</section>
-<section class="panel bot-ui-canvas"><h2>Telegram · симуляция</h2><div class="bot-ui-phone">
+<div class="studio-tool-buttons"><button type="button" class="secondary" data-sim-reset>Начать заново</button><button type="button" class="secondary" data-sim-back disabled>Назад</button></div><p class="muted">Нажимайте кнопки в макете. Ввод данных имитируется отдельными тестовыми действиями.</p></div></section>
+<section class="studio-panel studio-canvas"><div class="studio-panel-heading"><h2>Telegram · симуляция</h2><span class="studio-tool-tag">Демо</span></div><div class="studio-canvas-body"><div class="bot-ui-phone">
 <div class="bot-ui-phone-header"><span aria-hidden="true">Ф</span><div><strong>Феникс Сервис</strong><small>Демонстрация</small></div></div>
 <img class="bot-ui-media-image" data-sim-media hidden alt="Иллюстрация экрана"><div class="bot-ui-preview-text" data-sim-text></div><div data-sim-buttons></div>
-<div class="bot-ui-sim-input" data-sim-extra hidden><p>Имитация сообщения клиента</p><div data-sim-extra-buttons></div></div>
-</div><noscript>Для интерактивного симулятора нужен JavaScript.</noscript></section></div>
+<div class="bot-ui-sim-input" data-sim-extra hidden><p>Имитация сообщения клиента</p><div data-sim-extra-buttons></div></div></div></div><noscript>Для интерактивного симулятора нужен JavaScript.</noscript></section>
+<section class="studio-panel studio-trail"><div class="studio-panel-heading"><h2>Журнал переходов</h2>{{ help('sim-trail-help','Журнал','Последние 15 экранов текущего сценария. Назад возвращает на предыдущий экран.',shell_vendor_ready) }}</div><div class="studio-panel-body"><p class="studio-tool-current" data-sim-location role="status" aria-live="polite"></p><ol data-sim-trail class="bot-ui-sim-trail"></ol><a class="studio-link" data-sim-edit href="/bot-ui">Редактировать текущий экран</a></div></section>
+</div>
 {% endblock %}
-{% block scripts %}<script src="{{ url_for('static', path='bot-ui-simulator.js') }}" defer></script>{% endblock %}
+{% block tool_scripts %}<script src="{{ url_for('static', path='bot-ui-simulator.js') }}" defer></script>{% endblock %}

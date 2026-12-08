@@ -1,0 +1,31 @@
+{
+  "registry_integrity": {
+    "bootstrap": "sha512-HP1SZDqaLDPwsNiqRqi5NcP0SSXciX2s9E+RyqJIIqGo+vJeN5AJVM98CXmW/Wux0nQ5L7jeWUdplCEf0Ee+tg==",
+    "lucide-static": "sha512-JvpWui2umxRyEVMoETfMzb+qKqibV/sdoqJbKmW1JLdkuhXluJKoO6NqCbvCK/vAbUuH5bTEFD4T6uECsrNcnA==",
+    "sortablejs": "sha512-Kk8wLQPlS+yi1ZEf48a4+fzHa4yxjC30M/Sr2AnQu+f/MPwvvX9XjZ6OWejiz8crBsLwSq8GHqaxaET7u6ux0A=="
+  },
+  "sha256": {
+    "Sortable.min.js": "bf4241bc73fef7f11c59a283a69fe8051cdd31c6d8ff5a2b9ba219e7831fcf76",
+    "bootstrap-grid.min.css": "8d09c629f0198c538a1f46908e742b247d2b1398e95669c4a820ab3d65c92ffc",
+    "bootstrap.LICENSE.txt": "4620c84ad5ce8602ff65640ed6b7c8b78ebb9e036584f0ebc1ccc88206a4bb51",
+    "icons/arrow-down.svg": "fd930d19a3522c8bae7773dacb1bd68e657b9e2015acb52de4a36905a46b8ef6",
+    "icons/arrow-up.svg": "df0ff279d41bba93ae6797ef519ba442b895cd5d546fb36f22b7a656c3b05fd1",
+    "icons/calendar-days.svg": "b91ebeecee30b2b6f9258f4fdf25c5fc91adbd265bf071139774dea2f9e51ac7",
+    "icons/check.svg": "538432eec072ceeccf5a7aacf347a2ad2bff9937d203dbd0b4f4245d7accd93c",
+    "icons/circle-help.svg": "e2522d899494d7fbd9d1da86175ba3f17a1516a5e8a9aac90517f497884c8b29",
+    "icons/clipboard-list.svg": "f86193e1009afb66198e9dc01f408691387482454cb1232017d5057367f28231",
+    "icons/flame.svg": "144ec9d994ffee707781b8be67bd7bbb0f87d85010b37956d7bd86909053590b",
+    "icons/grip-vertical.svg": "5b4c470a3e073ebde1619e02dc94b228714256ee0be5823da84bd0bd7af476db",
+    "icons/layout-grid.svg": "f5dfe49a6c944a86a6d75f9f18a9a51903272ba2b9397333cd24f62cf2620969",
+    "icons/lock.svg": "70e0b54d18b82ef7fdd7c626f969fd3783c1c40de0ce205d9ee42b1fc5b7a2a3",
+    "icons/settings.svg": "ceea1a72d04b112291222ba9ad0779a12d47d816079fe4174900c724f360b55c",
+    "icons/x.svg": "0f38855d9d5775c10960ae53e46b745f77914b43f78c43bf8abc39f4d5e06de1",
+    "lucide.LICENSE.txt": "1e7290b35280a048667bbf0ebabac1c7fd52a75300e8b2946ac165715997f2bc",
+    "sortablejs.LICENSE.txt": "e94dfc31e800d169257569db270457c9f028440c9ccae41e7eb78b2db18f1298"
+  },
+  "versions": {
+    "bootstrap": "5.3.8",
+    "lucide-static": "0.468.0",
+    "sortablejs": "1.15.7"
+  }
+}

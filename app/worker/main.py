@@ -14,6 +14,7 @@ from app.database.session import create_engine, create_session_factory
 from app.services.notifications import DeliveryError, NotificationSettings, enqueue_reminders, process_one, recover_notifications
 
 from app.worker.preview import preview_policy
+from app.services.request_trash import purge_due
 from app.services.bot_ui_runtime import RuntimeUI
 from app.bot.ui_runtime import use_config
 
@@ -52,9 +53,16 @@ async def main():
             await bot.get_me()  # Check token before touching notification states.
             log.info('Notification worker started%s', ' (restricted preview)' if preview else '')
             next_reminder_scan = 0.0
+            next_trash_scan = 0.0
             while True:
                 try:
                     clock = asyncio.get_running_loop().time()
+                    if clock >= next_trash_scan:
+                        async with sessions.begin() as s:
+                            removed = await purge_due(s, after_request_id=preview.after_request_id if preview else None)
+                        if removed:
+                            log.info('Expired test requests removed: %s', removed)
+                        next_trash_scan = clock + 3600
                     if clock >= next_reminder_scan:
                         async with sessions.begin() as s:
                             now = datetime.now(timezone.utc)

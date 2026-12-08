@@ -57,11 +57,11 @@ def test_registry_and_simulator_sample_same(key):
         cfg=ui.update_screen(cfg,key,values,comp)
         sample=configured_sample(cfg,key)
     g=build_simulation(cfg)
-    if key in ('profile.name','profile.phone','profile.confirm','order.priority','order.comment','order.confirm'):
+    if key in ('profile.name','profile.phone','profile.confirm','order.priority','order.comment','order.confirm','order.materials'):
         # Variants use real builder with different synthetic input.
         matches=[n for n in g['nodes'].values() if n['screen']==key]
         assert matches
-        if key=='profile.confirm': assert any(n['text']==sample.text for n in matches)
+        if key in ('profile.confirm','order.materials'): assert any(n['text']==sample.text for n in matches)
     else:
         assert g['nodes'][key]['text']==sample.text
         assert [[b['text'] for b in r] for r in g['nodes'][key]['rows']]==[[b.text for b in r] for r in sample.rows]

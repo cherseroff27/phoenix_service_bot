@@ -1,0 +1,39 @@
+{% extends 'base.html' %}
+{% from 'premium/components.html' import help with context %}
+{% block head %}<link rel="stylesheet" href="{{ url_for('static', path='bot-ui.css') }}"><link rel="stylesheet" href="{{ url_for('static', path='premium/studio.css') }}"><link rel="stylesheet" href="{{ url_for('static', path='premium/studio-tools.css') }}">{% endblock %}
+{% block content %}
+<div class="ph-studio" data-studio>
+<div class="studio-toolbar">
+<div class="studio-title"><span class="studio-eyebrow">PHOENIX STUDIO</span><h1>{{ entry.title if entry else 'Главное меню' }}</h1><small>Черновик №{{ draft.revision }} · Только оформление</small></div>
+<div class="studio-actions"><button type="button" class="secondary" data-undo disabled hidden aria-label="Отменить действие">↶</button><button type="button" class="secondary" data-redo disabled hidden aria-label="Повторить действие">↷</button><button type="submit" form="studio-editor">Сохранить</button></div>
+<div class="studio-state"><small role="status" data-dirty>Нет несохранённых изменений</small><span>Изменения вступят в силу только после публикации.</span></div>
+</div>
+{% include 'bot_ui_tool_nav.html' %}
+{% if error %}<p class="error" role="alert">{{ error }}</p>{% elif saved %}<p class="success" role="status">Черновик сохранён. Работающий бот не изменён.</p>{% endif %}
+<div class="studio-mobile-tabs" hidden role="group" aria-label="Рабочая область"><button class="secondary" type="button" data-studio-tab="registry" aria-pressed="false">Экраны</button><button class="secondary" type="button" data-studio-tab="canvas" aria-pressed="true">Макет</button><button class="secondary" type="button" data-studio-tab="properties" aria-pressed="false">Свойства</button></div>
+<div class="studio-grid">
+<aside class="studio-panel studio-registry" data-studio-pane="registry">
+<div class="studio-panel-heading"><h2>Экраны <small>{{ registry|length + 1 }}</small></h2><button class="secondary studio-collapse" type="button" data-collapse="registry" hidden aria-label="Свернуть навигатор" aria-expanded="true">‹</button></div>
+<div class="studio-panel-body"><label class="studio-search" hidden data-search-box>Поиск экрана<input type="search" data-screen-search placeholder="Название экрана"></label><p class="muted" data-no-screens hidden>Экраны не найдены.</p>
+<nav class="studio-screen-list" aria-label="Экраны Telegram"><div data-screen-group><h3>Главное меню</h3><a href="/bot-ui" {% if not entry %}aria-current="page"{% endif %}>Главное меню</a>{% for item in registry if item.group == 'Главное меню' %}<a href="/bot-ui/screens/{{ item.key }}" {% if entry and entry.key == item.key %}aria-current="page"{% endif %}>{{ item.title }}</a>{% endfor %}</div>{% for group in registry|groupby('group') if group.grouper != 'Главное меню' %}<div data-screen-group><h3>{{ group.grouper }}</h3>{% for item in group.list %}<a href="/bot-ui/screens/{{ item.key }}" {% if entry and entry.key == item.key %}aria-current="page"{% endif %}>{{ item.title }}</a>{% endfor %}</div>{% endfor %}</nav>
+</div></aside>
+<section class="studio-panel studio-canvas" data-studio-pane="canvas"><div class="studio-panel-heading"><h2>Макет Telegram</h2>{{ help('studio-canvas-help','Макет','Нажмите текст или кнопку, чтобы открыть её свойства. Перетаскивайте только разрешённые кнопки внутри одной группы. Макет не отправляет сообщений.',shell_vendor_ready) }}</div>
+<p class="studio-canvas-note" data-drag-notice hidden>Перетаскивание недоступно. Используйте управление компоновкой в свойствах.</p><p class="studio-canvas-note" data-preview-state>Сохранённый черновик. Кнопки не выполняют действий.</p>
+<div class="studio-canvas-body"><div class="bot-ui-phone"><div class="bot-ui-phone-header"><span aria-hidden="true">Ф</span><div><strong>Феникс Сервис</strong><small>бот · макет</small></div></div>
+{% if media_slot in draft.config.get('media', {}) %}<img class="bot-ui-media-image" src="/bot-ui/media/{{ media_slot }}/{{ draft.revision }}" alt="Иллюстрация экрана">{% endif %}
+<div class="bot-ui-preview-text" data-preview-text>{{ screen.text }}</div><div data-preview-rows>{% for row in screen.rows %}<div class="bot-ui-preview-row">{% for b in row %}<span class="bot-ui-preview-button">{{ b.text }}</span>{% endfor %}</div>{% endfor %}</div></div></div><p class="studio-canvas-note">Вымышленные данные. Вид в Telegram зависит от устройства и темы.</p></section>
+<section class="studio-panel studio-properties" data-studio-pane="properties"><div class="studio-panel-heading"><h2>Свойства</h2><button class="secondary studio-collapse" type="button" data-collapse="properties" hidden aria-label="Свернуть свойства" aria-expanded="true">›</button></div>
+<div class="studio-panel-body"><p class="studio-selected" data-selected hidden></p><button class="secondary" type="button" data-all-fields hidden>Все редактируемые поля</button>
+<form id="studio-editor" class="stack" data-ui-editor data-spec="{{ spec|tojson|forceescape }}" method="post" action="{{ '/bot-ui/screens/' ~ entry.key if entry else '/bot-ui' }}">
+<input type="hidden" name="csrf" value="{{ csrf }}"><input type="hidden" name="revision" value="{{ draft.revision }}"><input type="hidden" name="composition" value="{{ (spec.groups[0] if spec.home else spec.groups)|tojson|forceescape }}">
+{% if not entry %}<label data-field="screen_text">Текст экрана<textarea name="screen_text" rows="8" maxlength="4096" required>{{ screen.text }}</textarea></label>
+{% for action in actions %}<label data-field="{{ action.value.split(':')[1] }}">{{ spec.labels[action.value] }}<input name="{{ action.value.split(':')[1] }}" maxlength="64" required value="{{ labels[action.value] }}"></label>{% endfor %}
+<label data-layout-option>Расположение<select name="layout"><option value="mixed" {% if layout == 'mixed' %}selected{% endif %}>Комбинированное</option><option value="single" {% if layout == 'single' %}selected{% endif %}>Одна кнопка в строке</option><option value="double" {% if layout == 'double' %}selected{% endif %}>Две кнопки в строке</option><option value="custom" {% if layout == 'custom' %}selected{% endif %}>Своя компоновка</option></select></label>
+{% else %}{% if entry.key == 'contact' %}<label data-field="contact_phone">Публичный номер диспетчерской<input type="tel" name="contact_phone" maxlength="64" autocomplete="off" value="{{ draft.config.get('contact_phone', '') }}" placeholder="+7 (900) 123-45-67"><small class="muted">Пустое поле убирает номер. Изменение действует после публикации.</small></label>{% endif %}
+{% for field in entry.fields %}<label data-field="field.{{ field.id }}">{{ field.label }}{% if field.kind == 'button' %} (кнопка){% endif %}<input name="field.{{ field.id }}" maxlength="{{ field.limit }}" required value="{{ values[field.id] }}"><small class="muted">Исходное: {{ field.default }}</small></label>{% endfor %}{% endif %}
+<details class="studio-layout" data-layout-editor hidden><summary>Компоновка и управление с клавиатуры</summary><p class="muted">До трёх кнопок в строке. Защищённые строки неподвижны.</p><div data-layout-groups></div><button class="secondary" type="button" data-default-layout>Исходная компоновка</button></details>
+<details class="studio-protected"><summary>Защищённые элементы</summary><p>{{ entry.protected if entry else 'Все обязательные действия главного меню сохраняются.' }} Программные действия кнопок неизменны.</p></details>
+<div class="studio-form-actions"><button class="secondary" type="reset">Отменить несохранённое</button><noscript><button type="submit">Сохранить черновик</button></noscript></div></form></div></section>
+</div></div>
+{% endblock %}
+{% block scripts %}{% if shell_vendor_ready %}<script src="{{ url_for('static', path='premium/vendor/Sortable.min.js') }}" defer></script>{% endif %}<script src="{{ url_for('static', path='bot-ui.js') }}" defer></script>{% endblock %}

@@ -1,9 +1,69 @@
-{% extends 'base.html' %}{% block content %}
-<div class="heading"><div><h1>{{ "Архив заявок" if archive else "Заявки" }}</h1><p class="muted">Найдено: {{ total }}{% if not archive %} · новые и срочные в приоритете{% endif %}</p></div><a class="secondary button" href="/requests?archive={{ 1 if archive else 0 }}">Обновить / сбросить</a></div>
-<nav class="pagination"><a class="secondary button" href="/requests">Рабочий список</a><a class="secondary button" href="/requests?archive=1">Архив</a></nav>
-<form method="get" action="/requests" class="panel filters"><input type="hidden" name="archive" value="{{ 1 if archive else 0 }}"><label>Поиск<input name="q" value="{{ q }}" placeholder="Номер, клиент, телефон, услуга" maxlength="100"></label><label>Статус<select name="status"><option value="">Все</option>{% for s in statuses %}<option value="{{ s.code }}" {% if selected_status==s.code %}selected{% endif %}>{{ s.name }}</option>{% endfor %}</select></label><label>Приоритет<select name="priority"><option value="">Все</option>{% for code, name in priority_names.items() %}<option value="{{ code }}" {% if selected_priority==code %}selected{% endif %}>{{ name }}</option>{% endfor %}</select></label><button type="submit">Найти</button></form>
-{% if error %}<p class="error" role="alert">{{ error }}</p>{% endif %}
-{% if bulk_tokens %}<form method="post" action="/requests/archive-bulk" id="bulk-archive-form"><input type="hidden" name="csrf" value="{{ csrf }}"><input type="hidden" name="status" value="{{ selected_status }}"><input type="hidden" name="priority" value="{{ selected_priority }}"><input type="hidden" name="q" value="{{ q }}"><input type="hidden" name="page" value="{{ page }}"><section class="panel"><h2>Массовое архивирование</h2><p class="muted">Выберите завершённые заявки на этой странице. Их статус не изменится. При конфликте ни одна заявка не будет архивирована.</p><label class="bulk-choice"><input type="checkbox" id="bulk-select-all"> Выбрать все доступные на странице</label><button type="submit">Архивировать выбранные</button></section>{% endif %}
-<div class="request-list">{% for r, status_name, dispatcher_name in rows %}<article class="panel ticket"><div class="ticket-top"><a class="number" href="/requests/{{ r.id }}">{{ r.id|request_number }}</a><span class="status {{ r.status_code }}">{{ status_name }}</span></div><h2><a href="/requests/{{ r.id }}">{{ r.service_name_snapshot }}</a></h2><p>{{ r.client_name_snapshot }} · {{ r.client_phone_snapshot }}</p><div class="meta"><span class="{{ 'urgent-text' if r.priority=='urgent' else 'muted' }}">{{ priority_names.get(r.priority,r.priority) }}</span><span>{{ r.created_at|local_date }}</span><span>{{ dispatcher_name or 'Не назначен' }}</span></div>{% if r.urgent_call_fee %}<p class="urgent-text"><strong>⚡ Внеочередной вызов +{{ r.urgent_call_fee|money }}</strong></p>{% endif %}{% if r.scheduled_at %}<p><strong>Согласовано на:</strong> {{ r.scheduled_at|local_date }}</p>{% endif %}{% if r.id in bulk_tokens %}<label class="bulk-choice"><input type="checkbox" name="selected" value="{{ r.id }}:{{ bulk_tokens[r.id] }}"> Выбрать для архива</label>{% endif %}<a class="secondary button open" href="/requests/{{ r.id }}">Открыть заявку →</a></article>{% else %}<section class="panel">По выбранным условиям заявок нет.</section>{% endfor %}</div>
-{% if bulk_tokens %}</form><script src="/static/archive-bulk.js" defer></script>{% endif %}
-<nav class="pagination" aria-label="Страницы">{% if page>1 %}<a class="secondary button" href="{{ previous }}">← Назад</a>{% endif %}<span>Страница {{ page }} из {{ pages }}</span>{% if page<pages %}<a class="secondary button" href="{{ following }}">Далее →</a>{% endif %}</nav>{% endblock %}
+{% extends 'base.html' %}
+{% from 'premium/components.html' import icon, help, status with context %}
+{% block head %}<link rel="stylesheet" href="{{ url_for('static', path='premium/dispatch.css') }}"><link rel="stylesheet" href="{{ url_for('static', path='premium/material-gallery.css') }}">{% endblock %}
+{% block content %}
+<section class="pd-workspace" data-dispatch data-return-url="{{ refresh_url }}">
+  <div class="pd-heading"><div><p class="eyebrow">PHOENIX DISPATCH</p><h1>{{ 'Архив заявок' if archive else 'Заявки' }}</h1><p class="muted">{{ 'Завершённые заявки, перенесённые в архив.' if archive else 'Рабочее пространство диспетчера · новые и срочные в приоритете' }}</p></div><a class="ph-btn ph-secondary" href="{{ refresh_url }}">↻ Обновить</a></div>
+  <nav class="pd-tabs" aria-label="Рабочий список или архив"><a class="ph-btn {{ 'ph-secondary' if archive else 'pd-selected' }}" href="/requests">Рабочий список</a><a class="ph-btn {{ 'pd-selected' if archive else 'ph-secondary' }}" href="/requests?archive=1">Архив</a>{{ help('pd-archive-help','Архив','Архивирование убирает завершённые заявки из рабочего списка, но не удаляет их и не меняет статус.',shell_vendor_ready) }}{% if employee.role=='admin' %}<a class="ph-btn ph-secondary" href="/requests/trash">{{ icon('trash-2','×',shell_vendor_ready) }} Корзина</a>{% endif %}</nav>
+  <div class="pd-metrics" aria-label="Счётчики статусов">
+    {% for s in statuses %}<a class="pd-metric {{ 'pd-metric-active' if selected_status==s.code }}" href="{{ count_links[s.code] }}"><span>{{ status('progress' if s.code=='in_progress' else s.code,s.name) }}</span><strong>{{ counts.get(s.code,0) }}</strong></a>{% endfor %}
+  </div>
+  <section class="pd-list-panel">
+    <div class="pd-list-head"><div><h2>{{ 'Архив' if archive else 'Рабочий список' }} <span class="pd-total">{{ total }}</span></h2><p class="muted small">Счётчики учитывают поиск, приоритет и раздел, без фильтра статуса.</p></div>
+    {% if not archive %}<nav class="pd-tabs" aria-label="Представление"><a class="ph-btn {{ 'pd-selected' if view=='table' else 'ph-secondary' }}" href="{{ table_url }}" {% if view=='table' %}aria-current="true"{% endif %}>▤ Таблица</a><a class="ph-btn {{ 'pd-selected' if view=='kanban' else 'ph-secondary' }}" href="{{ kanban_url }}" {% if view=='kanban' %}aria-current="true"{% endif %}>▥ Kanban</a></nav>{% endif %}</div>
+    <form method="get" action="/requests" class="pd-filters">
+      <input type="hidden" name="archive" value="{{ 1 if archive else 0 }}"><input type="hidden" name="view" value="{{ view }}">
+      <label>Поиск<input name="q" value="{{ q }}" placeholder="Номер, клиент, телефон, услуга" maxlength="100"></label>
+      <label>Статус<select name="status"><option value="">Все</option>{% for s in statuses %}<option value="{{ s.code }}" {% if selected_status==s.code %}selected{% endif %}>{{ s.name }}</option>{% endfor %}</select></label>
+      <label>Приоритет<select name="priority"><option value="">Все</option>{% for code, name in priority_names.items() %}<option value="{{ code }}" {% if selected_priority==code %}selected{% endif %}>{{ name }}</option>{% endfor %}</select></label>
+      <div class="pd-filter-actions"><button class="ph-btn ph-primary" type="submit">Найти</button><a class="ph-btn ph-ghost" href="/requests?archive={{ 1 if archive else 0 }}&amp;view={{ view }}">Сбросить</a></div>
+    </form>
+    {% if selected_status %}<p class="pd-filter-note"><a href="{{ all_statuses_url }}">Показать все статусы</a></p>{% endif %}
+    {% if error %}<p class="error" role="alert">{{ error }}</p>{% endif %}
+    {% if employee.role=='admin' and rows %}
+    <details class="panel"><summary>Переместить заявки в корзину</summary><p class="muted small">Выберите заявки в таблице или на доске. Завершённые реальные заявки сохраняются без срока удаления. Для новых непринятых или завершённых тестовых без согласованной цены и действующих назначений доступно автоудаление через 30 дней.</p>
+      <form method="post" action="/requests/trash-bulk" id="trash-form" class="stack"><input type="hidden" name="csrf" value="{{ csrf }}"><input type="hidden" name="source" value="{{ 'archive' if archive else 'work' }}">
+      <label>Действие<select name="action"><option value="trash">Корзина без автоудаления</option><option value="trash_test">Тестовые заявки — удалить через 30 дней</option></select></label>
+      <label>Для тестовых заявок введите ТЕСТ<input name="confirm" maxlength="4" autocomplete="off" placeholder="ТЕСТ"></label><button class="ph-btn ph-secondary" type="submit">Переместить выбранные</button></form></details>
+    {% endif %}
+    {% if bulk_tokens %}<form method="post" action="/requests/archive-bulk" id="bulk-archive-form"><input type="hidden" name="csrf" value="{{ csrf }}"><input type="hidden" name="status" value="{{ selected_status }}"><input type="hidden" name="priority" value="{{ selected_priority }}"><input type="hidden" name="q" value="{{ q }}"><input type="hidden" name="page" value="{{ page }}"><input type="hidden" name="view" value="{{ view }}"><div class="pd-bulk"><div><strong>Массовое архивирование</strong> {{ help('pd-bulk-help','Массовое архивирование','Только доступные завершённые заявки текущей страницы. При конфликте ни одна из выбранных заявок не архивируется.',shell_vendor_ready) }}<label class="bulk-choice"><input type="checkbox" id="bulk-select-all"> Выбрать все доступные на странице</label></div><button class="ph-btn ph-secondary" type="submit">Архивировать выбранные</button></div>{% endif %}
+    {% if view=='kanban' %}
+      <div class="pd-board-note"><span>Показаны заявки текущей страницы (до 20). Перетаскивание предлагает переход, который нужно подтвердить.</span>{{ help('pd-board-help','Kanban','Перетаскивайте за маркер только в разрешённый статус. Форма откроется с предложенным статусом; данные сохранятся лишь после подтверждения. Можно также открыть карточку и выбрать статус без перетаскивания.',shell_vendor_ready) }}</div>
+      <p class="pd-board-note" id="pd-drag-state" role="status">Для изменения статуса откройте карточку заявки.</p>
+      <div class="pd-board" aria-label="Доска заявок">
+      {% for s in statuses %}{% set column = rows|selectattr('0.status_code','equalto',s.code)|list %}
+        <section class="pd-column"><h3>{{ status('progress' if s.code=='in_progress' else s.code,s.name) }} <span class="pd-column-count">{{ column|length }}</span></h3>
+          <div class="pd-column-items" data-column="{{ s.code }}" aria-label="{{ s.name }}">
+          {% for r, status_name, dispatcher_name in column %}<article class="pd-card" data-request-id="{{ r.id }}" data-version="{{ r.version }}" data-targets="{{ permitted[r.id]|join(' ') }}">
+            <div class="pd-card-top"><a class="pd-number" data-open-request href="/requests/{{ r.id }}">{{ r.id|request_number }}</a>{% if permitted[r.id] %}<span class="pd-drag" title="Перетащить в разрешённый статус" aria-hidden="true">{{ icon('grip-vertical','⋮',shell_vendor_ready) }}</span>{% endif %}</div>
+            <a class="pd-service" data-open-request href="/requests/{{ r.id }}">{{ r.service_name_snapshot }}</a><span>{{ r.client_name_snapshot }}</span>
+            <span class="pd-phone">{{ r.client_phone_snapshot }}</span><span class="pd-priority {{ 'pd-urgent' if r.priority=='urgent' }}">{{ priority_names.get(r.priority,r.priority) }}</span>
+            {% if r.urgent_call_fee %}<span class="pd-paid">⚡ +{{ r.urgent_call_fee|money }} · Внеочередной вызов</span>{% endif %}
+            <span class="muted small">{{ dispatcher_name or 'Не назначен' }}</span><span class="muted small">{{ r.created_at|local_date }}</span>
+            {% if r.scheduled_at %}<span class="small">Согласовано: {{ r.scheduled_at|local_date }}</span>{% endif %}
+            {% if r.id in bulk_tokens %}<label class="bulk-choice"><input type="checkbox" name="selected" value="{{ r.id }}:{{ bulk_tokens[r.id] }}"> В архив</label>{% endif %}
+            {% if employee.role=='admin' %}<label class="bulk-choice"><input form="trash-form" type="checkbox" name="trash_selected" value="{{ r.id }}:{{ r.version }}"> В корзину</label>{% endif %}<a class="ph-btn ph-secondary pd-card-open" data-open-request href="/requests/{{ r.id }}">Открыть →</a>
+          </article>{% endfor %}
+          </div>
+        </section>
+      {% endfor %}</div>
+    {% else %}
+      <div class="pd-table-wrap"><table class="pd-table"><thead><tr><th>Заявка / услуга</th><th>Клиент</th><th>Статус</th><th>Приоритет</th><th>Время</th><th>Диспетчер</th><th><span class="pd-sr">Действия</span></th></tr></thead><tbody>
+      {% for r,status_name,dispatcher_name in rows %}<tr>
+        <td data-label="Заявка / услуга"><a class="pd-number" data-open-request href="/requests/{{ r.id }}">{{ r.id|request_number }}</a><a class="pd-service" data-open-request href="/requests/{{ r.id }}">{{ r.service_name_snapshot }}</a></td>
+        <td data-label="Клиент"><span>{{ r.client_name_snapshot }}</span><span class="pd-phone">{{ r.client_phone_snapshot }}</span></td>
+        <td data-label="Статус">{{ status('progress' if r.status_code=='in_progress' else r.status_code,status_name) }}</td>
+        <td data-label="Приоритет"><span class="pd-priority {{ 'pd-urgent' if r.priority=='urgent' }}">{{ priority_names.get(r.priority,r.priority) }}</span>{% if r.urgent_call_fee %}<span class="pd-paid">⚡ +{{ r.urgent_call_fee|money }} · Внеочередной вызов</span>{% endif %}</td>
+        <td data-label="Время"><span>{{ r.created_at|local_date }}</span>{% if r.scheduled_at %}<span class="muted small">Согласовано: {{ r.scheduled_at|local_date }}</span>{% endif %}</td>
+        <td data-label="Диспетчер">{{ dispatcher_name or 'Не назначен' }}</td>
+        <td data-label="Действия">{% if employee.role=='admin' %}<label class="bulk-choice"><input form="trash-form" type="checkbox" name="trash_selected" value="{{ r.id }}:{{ r.version }}"> В корзину</label>{% endif %}{% if r.id in bulk_tokens %}<label class="bulk-choice"><input type="checkbox" name="selected" value="{{ r.id }}:{{ bulk_tokens[r.id] }}"> В архив</label>{% endif %}<a class="ph-btn ph-secondary pd-open" data-open-request href="/requests/{{ r.id }}">Открыть →</a></td>
+      </tr>{% else %}<tr><td colspan="7" class="pd-empty">По выбранным условиям заявок нет.</td></tr>{% endfor %}
+      </tbody></table></div>
+    {% endif %}
+    {% if bulk_tokens %}</form><script src="/static/archive-bulk.js" defer></script>{% endif %}
+    <nav class="pagination pd-pages" aria-label="Страницы">{% if page>1 %}<a class="ph-btn ph-secondary" href="{{ previous }}">← Назад</a>{% endif %}<span>Страница {{ page }} из {{ pages }}</span>{% if page<pages %}<a class="ph-btn ph-secondary" href="{{ following }}">Далее →</a>{% endif %}</nav>
+  </section>
+</section>
+<dialog id="pd-drawer" class="pd-drawer" aria-labelledby="pd-drawer-title"><div class="pd-drawer-header"><div><p class="eyebrow">КАРТОЧКА ЗАЯВКИ</p><h2 id="pd-drawer-title">Просмотр и сопровождение</h2></div><button class="ph-btn ph-secondary" type="button" data-drawer-close aria-label="Закрыть карточку">✕</button></div><div class="pd-drawer-body"><p id="pd-drawer-message" role="status" aria-live="polite"></p><div id="pd-drawer-content" aria-busy="false"></div></div><div class="pd-drawer-footer"><a class="ph-btn ph-secondary" data-drawer-reload href="{{ refresh_url }}" hidden>Обновить список</a><a class="ph-btn ph-secondary" id="pd-full-link" href="/requests">Открыть полностью ↗</a><button class="ph-btn ph-secondary" type="button" data-drawer-close>Закрыть</button></div></dialog>
+{% endblock %}
+{% block scripts %}<script src="{{ url_for('static', path='premium/material-gallery.js') }}" defer></script>{% if shell_vendor_ready and view=='kanban' %}<script src="{{ url_for('static', path='premium/vendor/Sortable.min.js') }}" defer></script>{% endif %}<script src="{{ url_for('static', path='premium/dispatch.js') }}" defer></script>{% endblock %}

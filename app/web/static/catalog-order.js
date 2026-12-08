@@ -8,23 +8,26 @@
   const reset = document.getElementById('order-reset');
   const status = document.getElementById('order-status');
   const preview = document.getElementById('order-preview');
-  const rows = () => Array.from(list.children);
+  const rowSelector = list.tagName === 'TBODY' ? 'tr[data-id]' : '.order-item';
+  const rows = () => Array.from(list.children).filter(row => row.matches(rowSelector));
   const pageSize = Number(form.dataset.pageSize);
   const original = rows();
   const originalOrder = raw.value;
   let submitting = false;
   let drag = null;
+  let sortable = null;
+  let sorting = false;
 
   function refresh() {
     const items = rows();
     raw.value = items.map(row => row.dataset.id).join(',');
     const dirty = raw.value !== originalOrder;
-    save.disabled = !dirty || submitting;
-    reset.disabled = !dirty || submitting;
+    save.disabled = !dirty || submitting || sorting;
+    reset.disabled = !dirty || submitting || sorting;
     items.forEach((row, i) => {
       row.querySelector('.order-position').textContent = i + 1;
       row.querySelectorAll('[data-move]').forEach(button => {
-        button.disabled = submitting || (['first', 'up'].includes(button.dataset.move) ? i === 0 : i === items.length - 1);
+        button.disabled = submitting || sorting || (['first', 'up'].includes(button.dataset.move) ? i === 0 : i === items.length - 1);
       });
     });
     status.textContent = dirty ? 'Есть несохранённые изменения.' : 'Порядок не изменён.';
@@ -51,8 +54,8 @@
 
   list.addEventListener('click', event => {
     const button = event.target.closest('[data-move]');
-    if (!button || submitting) return;
-    const row = button.closest('.order-item');
+    if (!button || submitting || sorting) return;
+    const row = button.closest(rowSelector);
     const items = rows();
     const i = items.indexOf(row);
     const target = {first: 0, up: i - 1, down: i + 1, last: items.length - 1}[button.dataset.move];
@@ -64,14 +67,28 @@
     status.textContent = `Позиция ${target + 1} из ${items.length}. ${status.textContent}`;
   });
 
+  // The pinned, locally installed library is preferred; preserve pointer fallback.
+  if (typeof window.Sortable === 'function') {
+    try {
+      sortable = new window.Sortable(list, {
+        draggable: rowSelector, handle: '.drag-handle',
+        animation: window.matchMedia('(prefers-reduced-motion: reduce)').matches ? 0 : 160,
+        ghostClass: 'dir-sort-ghost', chosenClass: 'dir-sort-chosen',
+        onStart() { sorting = true; refresh(); },
+        onEnd() { sorting = false; refresh(); },
+      });
+    } catch (error) { sortable = null; }
+  }
   // Pointer events support mouse, pen and touch. Only the handle intercepts gestures.
   list.addEventListener('pointerdown', event => {
     const handle = event.target.closest('.drag-handle');
-    if (!handle || !event.isPrimary || event.button !== 0 || submitting || drag) return;
-    const row = handle.closest('.order-item');
+    if (sortable || !handle || !event.isPrimary || event.button !== 0 || submitting || drag) return;
+    const row = handle.closest(rowSelector);
     drag = {row, id: event.pointerId, before: rows(), y: event.clientY};
     list.setPointerCapture(event.pointerId);
     row.classList.add('is-dragging');
+    sorting = true;
+    refresh();
     scrollTimer = window.setInterval(autoScroll, 35);
     event.preventDefault();
   });
@@ -97,6 +114,7 @@
     if (!drag || drag.id !== event.pointerId) return;
     const active = drag;
     drag = null;
+    sorting = false;
     window.clearInterval(scrollTimer);
     scrollTimer = null;
     if (cancelled) active.before.forEach(row => list.append(row));
@@ -107,16 +125,17 @@
   list.addEventListener('pointerup', event => endDrag(event, false));
   list.addEventListener('pointercancel', event => endDrag(event, true));
   list.addEventListener('lostpointercapture', event => endDrag(event, true));
-  reset.addEventListener('click', () => { original.forEach(row => list.append(row)); refresh(); });
+  reset.addEventListener('click', () => { if (drag || sorting || submitting) return; original.forEach(row => list.append(row)); refresh(); });
   form.addEventListener('submit', event => {
-    if (submitting || raw.value === originalOrder || drag) { event.preventDefault(); return; }
+    if (submitting || raw.value === originalOrder || drag || sorting) { event.preventDefault(); return; }
     submitting = true;
+    if (sortable) sortable.option('disabled', true);
     refresh();
   });
   window.addEventListener('beforeunload', event => {
     if (!submitting && raw.value !== originalOrder) { event.preventDefault(); event.returnValue = ''; }
   });
-  window.addEventListener('pageshow', () => { submitting = false; refresh(); });
+  window.addEventListener('pageshow', () => { submitting = false; sorting = false; if (sortable) sortable.option('disabled', false); refresh(); });
   window.addEventListener('pagehide', () => window.clearInterval(scrollTimer));
   refresh();
 })();

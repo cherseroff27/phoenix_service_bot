@@ -31,7 +31,7 @@ def parse_interval(start_date: str, start_time: str, end_date: str, end_time: st
 
 
 def can_manage(request, actor, status):
-    return bool(actor.is_active and actor.role in WEB_ROLES and status is not None
+    return bool(getattr(request, 'trashed_at', None) is None and actor.is_active and actor.role in WEB_ROLES and status is not None
                 and not status.is_terminal and not status.is_initial
                 and request.dispatcher_id is not None
                 and (actor.role == 'admin' or request.dispatcher_id == actor.id))
@@ -58,7 +58,7 @@ async def day_schedule(session: AsyncSession, day: date, employee_id: int = 0):
          .join(Employee, Employee.id == Appointment.employee_id)
          .join(ServiceRequest, ServiceRequest.id == Appointment.request_id)
          .join(RequestStatus, RequestStatus.code == ServiceRequest.status_code)
-         .where(Appointment.is_cancelled.is_(False), Appointment.start_at < end,
+         .where(ServiceRequest.trashed_at.is_(None), Appointment.is_cancelled.is_(False), Appointment.start_at < end,
                 Appointment.end_at > start))
     if employee_id:
         q = q.where(Appointment.employee_id == employee_id)
@@ -67,7 +67,7 @@ async def day_schedule(session: AsyncSession, day: date, employee_id: int = 0):
     # Additional team members may start at different times.
     pending = (await session.execute(select(ServiceRequest, RequestStatus.name)
         .join(RequestStatus, RequestStatus.code == ServiceRequest.status_code)
-        .where(ServiceRequest.scheduled_at >= start, ServiceRequest.scheduled_at < end,
+        .where(ServiceRequest.trashed_at.is_(None), ServiceRequest.scheduled_at >= start, ServiceRequest.scheduled_at < end,
                RequestStatus.is_terminal.is_(False),
                ~select(Appointment.id).where(Appointment.request_id == ServiceRequest.id,
                    Appointment.is_cancelled.is_(False),
@@ -88,7 +88,7 @@ async def apply_assignment(session: AsyncSession, *, request_id: int, actor_id: 
         raise DispatchError('Доступ запрещён.', 403)
     r = await session.scalar(select(ServiceRequest).where(ServiceRequest.id == request_id)
         .with_for_update().execution_options(populate_existing=True))
-    if r is None:
+    if r is None or getattr(r, 'trashed_at', None) is not None:
         raise DispatchError('Заявка не найдена.', 404)
     if r.version != expected_version:
         raise DispatchError('Заявка уже изменена. Обновите карточку.', 409)

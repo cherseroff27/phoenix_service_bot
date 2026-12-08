@@ -58,6 +58,10 @@ class WizardTarget(StrEnum):
     ORDER_PRIORITY = 'priority'
     ORDER_CANCEL = 'cancel'
     ORDER_BACK = 'back'
+    ORDER_MATERIALS = 'materials'
+    ORDER_MATERIALS_DONE = 'materials_done'
+    ORDER_MATERIALS_REMOVE = 'materials_remove'
+    ORDER_MATERIALS_CLEAR = 'materials_clear'
     PROFILE_NAME = 'name'
     PROFILE_PHONE = 'phone'
     PROFILE_CONFIRM = 'save'
@@ -144,6 +148,8 @@ class Screen:
     rows: tuple[tuple[Button, ...], ...]
     # Explicit static text spans; never mark user data or comments.
     text_slots: tuple[tuple[str, int, int], ...] = field(default=(), compare=False, repr=False)
+    # Optional normalized service image; not persisted in the constructor snapshot.
+    illustration: bytes | None = field(default=None, compare=False, repr=False)
 
     def __post_init__(self):
         if not self.text.strip() or len(self.text.encode('utf-16-le')) // 2 > 4096:

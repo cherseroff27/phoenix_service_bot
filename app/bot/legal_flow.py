@@ -2,7 +2,7 @@
 from uuid import uuid4
 from aiogram.types import InlineKeyboardButton, InlineKeyboardMarkup, ReplyKeyboardRemove
 from app.services import legal, legal_consents as consents
-from app.bot.screen_renderer import edit_view, render
+from app.bot.screen_renderer import edit_view, render, retire_illustrated_screen
 from app.bot import legal_screens
 from app.services.users import get_user
 
@@ -43,6 +43,7 @@ async def require(message, state, session_factory, telegram_id, *, continuation=
     else:
         await message.answer('Перед продолжением необходимо ознакомиться с актуальными документами.', reply_markup=ReplyKeyboardRemove())
         await present(message, state, pending, continuation=continuation)
+    await retire_illustrated_screen(message)
     return False
 
 

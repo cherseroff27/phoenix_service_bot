@@ -1,5 +1,7 @@
 """Telegram presentation for the read-only catalogue."""
 import logging
+from dataclasses import replace
+from asyncio import to_thread
 import re
 
 from aiogram import F, Router
@@ -10,7 +12,7 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 from app.bot.screens import HOME
 from app.bot import catalog_screens
 from app.bot.screen_renderer import edit_view, render, show_screen
-from app.services import catalog
+from app.services import catalog, service_images
 from app.services.users import get_user
 
 logger = logging.getLogger(__name__)
@@ -55,15 +57,21 @@ async def category_view(session: AsyncSession, category_id: int, page: int):
     return render(catalog_screens.service_list(category, services, page, root_page))
 
 
-async def service_view(session: AsyncSession, service_id: int, page: int):
+async def service_screen(session: AsyncSession, service_id: int, page: int):
     service = await catalog.get_service(session, service_id)
     if service is None:
-        return render(catalog_screens.unavailable('service'))
+        return catalog_screens.unavailable('service')
     category = await catalog.get_category(session, service.category_id)
     if category is None:
-        return render(catalog_screens.unavailable('category'))
+        return catalog_screens.unavailable('category')
     root_page = category_page(await catalog.list_categories(session), category.id)
-    return render(catalog_screens.service_card(service, category, page, root_page))
+    screen = catalog_screens.service_card(service, category, page, root_page)
+    image = await to_thread(service_images.decode_image, getattr(service, "image_url", None))
+    return replace(screen, illustration=image)
+
+
+async def service_view(session: AsyncSession, service_id: int, page: int):
+    return render(await service_screen(session, service_id, page))
 
 
 @router.callback_query()
@@ -91,12 +99,14 @@ async def navigate(query: CallbackQuery, state: FSMContext, session_factory: asy
             screen = await root_screen(session, int(root[1]))
         elif entry and 0 < int(entry[2]) <= 2**63 - 1:
             await query.answer()
-            renderer = category_view if entry[1] == 'c' else service_view
-            view = await renderer(session, int(entry[2]), int(entry[3]))
+            if entry[1] == 's':
+                screen = await service_screen(session, int(entry[2]), int(entry[3]))
+            else:
+                view = await category_view(session, int(entry[2]), int(entry[3]))
         else:
             await query.answer('Кнопка устарела. Откройте каталог заново.', show_alert=True)
             return
-    if root:
+    if root or (entry and entry[1] == 's'):
         await show_screen(query.message, screen, edit=True)
     else:
         await edit_view(query.message, *view)

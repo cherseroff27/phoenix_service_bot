@@ -1,2 +1,27 @@
-{% extends 'base.html' %}{% block title %}Вход | Феникс{% endblock %}{% block content %}
-<section class="panel login"><h1>Вход в диспетчерскую</h1><p class="muted">Для сотрудников предприятия</p>{% if error %}<p role="alert" class="error">{{ error }}</p>{% endif %}<form action="/login" method="post" class="stack"><input type="hidden" name="csrf" value="{{ csrf }}"><label>Логин<input name="login" autocomplete="username" maxlength="100" required autofocus></label><label>Пароль<input name="password" type="password" autocomplete="current-password" maxlength="128" required></label><button type="submit">Войти</button></form></section>{% endblock %}
+{% extends 'base.html' %}
+{% from 'premium/components.html' import icon, help with context %}
+{% block title %}Вход | Феникс Сервис{% endblock %}
+{% block content %}
+<div class="ph-login-layout">
+  <section class="ph-login-intro" aria-labelledby="login-intro-title">
+    <div class="ph-login-emblem" aria-hidden="true">{{ icon('flame','Ф',shell_vendor_ready) }}</div>
+    <p class="ph-login-eyebrow">PHOENIX SERVICE · РАБОЧАЯ ПАНЕЛЬ</p>
+    <h2 id="login-intro-title">Управляйте сервисом<br>в едином пространстве.</h2>
+    <p>Заявки, расписание и работа с клиентами — в одном месте.</p>
+    <div class="ph-login-caption">{{ icon('lock','⌑',shell_vendor_ready) }} Вход для сотрудников предприятия</div>
+  </section>
+  <section class="panel login ph-login-form" aria-labelledby="login-title">
+    <p class="ph-eyebrow ph-muted">Рабочее пространство</p>
+    <h1 id="login-title">Вход в диспетчерскую</h1>
+    <p class="muted">Войдите под своей учётной записью.</p>
+    {% if error %}<p role="alert" class="error">{{ error }}</p>{% endif %}
+    <form action="/login" method="post" class="stack">
+      <input type="hidden" name="csrf" value="{{ csrf }}">
+      <label for="staff-login">Логин<input id="staff-login" name="login" autocomplete="username" maxlength="100" required autofocus></label>
+      <div class="ph-password-field"><label for="staff-password">Пароль</label><div class="ph-password-wrap"><input id="staff-password" name="password" type="password" autocomplete="current-password" maxlength="128" required><button type="button" class="secondary ph-password-toggle" data-password-toggle aria-controls="staff-password" aria-pressed="false" hidden>Показать</button></div></div>
+      <button type="submit">Войти</button>
+    </form>
+    <p class="ph-login-help">Не удаётся войти? Обратитесь к администратору предприятия.</p>
+  </section>
+</div>
+{% endblock %}

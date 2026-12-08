@@ -1,3 +1,5 @@
 * text=auto eol=lf
 *.cmd text eol=crlf
 *.bat text eol=crlf
+
+app/web/static/premium/vendor/** -text whitespace=cr-at-eol

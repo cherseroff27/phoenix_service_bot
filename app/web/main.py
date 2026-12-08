@@ -10,15 +10,20 @@ from pathlib import Path
 from urllib.parse import urlencode
 
 from fastapi import FastAPI, Form, HTTPException, Request
-from fastapi.responses import RedirectResponse
+from fastapi.responses import RedirectResponse, Response
 from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
 from starlette.concurrency import run_in_threadpool
+from starlette.datastructures import UploadFile
+from app.bot.ui_media import MAX_UPLOAD
+from app.bot.ui_config import UIConfigError
+from app.services import service_images
 from starlette.middleware.sessions import SessionMiddleware
 
 from app.config import get_settings
 from app.database.session import create_engine, create_session_factory
-from app.services import dispatch, dispatch_actions, employees, catalog_admin, schedule, notification_links, web_auth, request_archive, urgent_call
+from app.services import dispatch, dispatch_actions, employees, catalog_admin, schedule, notification_links, web_auth, request_archive, urgent_call, request_trash
+from app.services import request_materials
 from app.services.catalog import PAGE_SIZE as BOT_CATALOG_PAGE_SIZE, format_price
 from app.services.passwords import MAX_PASSWORD_LENGTH, MIN_PASSWORD_LENGTH, hash_password, verify_password
 from app.services.requests import ENTERPRISE_TZ, local_date, local_datetime_input, request_number
@@ -41,6 +46,7 @@ def create_app(secret_key: str, *, session_factory=None, secure_cookie=False) ->
                 app.state.sessions = session_factory
             app.state.login_limiter = web_auth.LoginLimiter()
             app.state.password_slots = asyncio.Semaphore(2)
+            app.state.material_slots = asyncio.Semaphore(2)
             app.state.dummy_hash = await run_in_threadpool(hash_password, secrets.token_hex(32))
             yield
         finally:
@@ -57,6 +63,11 @@ def create_app(secret_key: str, *, session_factory=None, secure_cookie=False) ->
     templates.env.filters.update(local_date=local_date, local_datetime_input=local_datetime_input, money=format_price, request_number=request_number)
     templates.env.globals.update(min_password_length=MIN_PASSWORD_LENGTH, max_password_length=MAX_PASSWORD_LENGTH)
     templates.env.globals['priority_names'] = {'urgent': 'Срочно', 'normal': 'Планово'}
+    # Verified once on application creation; vendor assets are installed before launch.
+    from app.web.frontend_assets import verified_assets
+    templates.env.globals['shell_vendor_ready'] = verified_assets()
+    from app.web.help_content import help_topic_for_path, help_topics
+    templates.env.globals['help_topic_for_path'] = help_topic_for_path
 
     def csrf_token(request):
         if 'csrf' not in request.session:
@@ -150,31 +161,42 @@ def create_app(secret_key: str, *, session_factory=None, secure_cookie=False) ->
         return RedirectResponse('/login', status_code=303)
 
     async def render_requests(request, session, employee, *, status='', priority='', q='', page=1, archive=False,
-                              error=None, status_code=200):
+                              error=None, status_code=200, view='table'):
         statuses = await dispatch.list_statuses(session)
         status = status if status in {s.code for s in statuses} else ''
         priority = priority if priority in ('urgent', 'normal') else ''
         q = q.strip()[:100]
         rows, total, page, pages = await dispatch.list_dispatch_requests(session, status=status, priority=priority, search=q, page=page, archived=archive)
         tokens = {} if archive else await request_archive.bulk_tokens(session, rows, statuses, employee)
-        def page_url(n):
-            return '/requests?' + urlencode(dict(status=status, priority=priority, q=q, page=n, archive=int(archive)))
+        view = 'kanban' if view == 'kanban' and not archive else 'table'
+        counts = await dispatch.status_counts(session, priority=priority, search=q, archived=archive)
+        permitted = {}
+        for row in rows:
+            take, _, targets = dispatch_actions.allowed_actions(row, employee, statuses)
+            permitted[row[0].id] = ['in_progress'] if take else [target.code for target in targets]
+        def page_url(n, *, chosen_status=status, chosen_view=view):
+            return '/requests?' + urlencode(dict(status=chosen_status, priority=priority, q=q, page=n,
+                                                 archive=int(archive), view=chosen_view))
+        count_links = {s.code: page_url(1, chosen_status=s.code) for s in statuses}
         return render(request, 'requests.html', employee=employee, rows=rows, statuses=statuses,
                       selected_status=status, selected_priority=priority, q=q, total=total, archive=archive,
                       page=page, pages=pages, previous=page_url(page-1), following=page_url(page+1),
-                      bulk_tokens=tokens, error=error, status_code=status_code)
+                      bulk_tokens=tokens, error=error, status_code=status_code, view=view, counts=counts,
+                      count_links=count_links, all_statuses_url=page_url(1, chosen_status=''),
+                      table_url=page_url(page, chosen_view='table'), kanban_url=page_url(page, chosen_view='kanban'),
+                      permitted=permitted, refresh_url=page_url(page))
 
     @app.get('/requests')
-    async def requests_page(request: Request, status: str = '', priority: str = '', q: str = '', page: int = 1, archive: bool = False):
+    async def requests_page(request: Request, status: str = '', priority: str = '', q: str = '', page: int = 1, archive: bool = False, view: str = 'table'):
         async with app.state.sessions() as session:
             employee = await current_employee(request, session)
             if employee is None:
                 return RedirectResponse('/login', status_code=303)
-            return await render_requests(request, session, employee, status=status, priority=priority, q=q, page=page, archive=archive)
+            return await render_requests(request, session, employee, status=status, priority=priority, q=q, page=page, archive=archive, view=view)
 
     @app.post('/requests/archive-bulk')
     async def archive_bulk(request: Request, csrf: str = Form(...), status: str = Form(''),
-                           priority: str = Form(''), q: str = Form(''), page: int = Form(1)):
+                           priority: str = Form(''), q: str = Form(''), page: int = Form(1), view: str = Form('table')):
         async with app.state.sessions() as session:
             employee = await current_employee(request, session)
             if employee is None:
@@ -190,8 +212,8 @@ def create_app(secret_key: str, *, session_factory=None, secure_cookie=False) ->
                 if employee is None:
                     return RedirectResponse('/login', status_code=303)
                 return await render_requests(request, session, employee, status=status, priority=priority, q=q,
-                                             page=page, error=str(exc), status_code=exc.status_code)
-        return RedirectResponse('/requests?' + urlencode(dict(status=status[:50], priority=priority[:20], q=q[:100], page=max(1, page))), status_code=303)
+                                             page=page, error=str(exc), status_code=exc.status_code, view=view)
+        return RedirectResponse('/requests?' + urlencode(dict(status=status[:50], priority=priority[:20], q=q[:100], page=max(1, page), view='kanban' if view == 'kanban' else 'table')), status_code=303)
 
     async def render_detail(request, session, employee, request_id, *, error=None, status_code=200):
         row, history = await dispatch.request_detail(session, request_id)
@@ -202,10 +224,63 @@ def create_app(secret_key: str, *, session_factory=None, secure_cookie=False) ->
         terminal = any(s.code == row[0].status_code and s.is_terminal for s in statuses)
         archive_history = await request_archive.history(session, request_id) if terminal else []
         can_archive = terminal and request_archive.can_manage(row[0], employee)
+        try:
+            materials = request_materials.public_items(getattr(row[0], 'materials', []) or [])
+        except request_materials.MaterialError:
+            materials = []
         return render(request, 'detail.html', employee=employee, row=row, history=history,
+                      materials=materials,
                       archive_history=archive_history, can_archive=can_archive,
                       can_take=can_take, can_edit=can_edit, targets=targets,
                       error=error, status_code=status_code, saved=request.query_params.get('saved') == '1')
+
+    @app.get('/requests/trash')
+    async def trash_page(request: Request, page: int = 1):
+        async with app.state.sessions() as session:
+            employee = await current_employee(request, session)
+            if employee is None:
+                return RedirectResponse('/login', status_code=303)
+            if employee.role != 'admin':
+                raise HTTPException(403, 'Корзина доступна только администратору.')
+            rows, total, page, pages = await request_trash.listing(session, page)
+            from datetime import datetime, timezone
+            import math
+            days = {r.id: max(0, math.ceil((r.purge_after-datetime.now(timezone.utc)).total_seconds()/86400))
+                    for r, _ in rows if r.purge_after is not None}
+            return render(request, 'request_trash.html', employee=employee, rows=rows,
+                          total=total, page=page, pages=pages, days=days)
+
+    @app.post('/requests/trash-bulk')
+    async def trash_action(request: Request, csrf: str = Form(...), action: str = Form(...),
+                           confirm: str = Form(''), source: str = Form('work')):
+        async with app.state.sessions() as session:
+            employee = await current_employee(request, session)
+            if employee is None:
+                return RedirectResponse('/login', status_code=303)
+            check_csrf(request, csrf)
+            if employee.role != 'admin':
+                raise HTTPException(403, 'Корзина доступна только администратору.')
+            try:
+                form = await request.form()
+                await request_trash.change(session, actor_id=employee.id, selection=form.getlist('trash_selected'),
+                                           action=action, confirm=confirm)
+                await session.commit()
+            except dispatch_actions.DispatchError as exc:
+                await session.rollback()
+                employee = await current_employee(request, session)
+                if employee is None or employee.role != 'admin':
+                    raise HTTPException(403, 'Доступ запрещён.')
+                if source == 'trash':
+                    rows, total, page, pages = await request_trash.listing(session, 1)
+                    from datetime import datetime, timezone
+                    import math
+                    days = {r.id: max(0, math.ceil((r.purge_after-datetime.now(timezone.utc)).total_seconds()/86400))
+                            for r, _ in rows if r.purge_after is not None}
+                    return render(request, 'request_trash.html', employee=employee, rows=rows,
+                                  total=total, page=page, pages=pages, days=days, error=str(exc), status_code=exc.status_code)
+                return await render_requests(request, session, employee, archive=source=='archive',
+                                             error=str(exc), status_code=exc.status_code)
+        return RedirectResponse('/requests/trash' if source == 'trash' or action != 'restore' else '/requests', status_code=303)
 
     @app.get('/requests/{request_id}')
     async def detail_page(request: Request, request_id: int):
@@ -216,6 +291,39 @@ def create_app(secret_key: str, *, session_factory=None, secure_cookie=False) ->
             if not 0 < request_id <= 2**63-1:
                 raise HTTPException(404, 'Заявка не найдена')
             return await render_detail(request, session, employee, request_id)
+
+    @app.get('/requests/{request_id}/materials/{ordinal}')
+    async def request_material(request: Request, request_id: int, ordinal: int, thumbnail: bool = False):
+        if not 0 < request_id <= 2**63-1 or not 1 <= ordinal <= request_materials.MAX_FILES:
+            raise HTTPException(404, 'Материал не найден.')
+        async with app.state.sessions() as session:
+            employee = await current_employee(request, session)
+            if employee is None or employee.role not in ('admin', 'dispatcher'):
+                raise HTTPException(403, 'Доступ запрещён.')
+            row, _ = await dispatch.request_detail(session, request_id)
+            if row is None:
+                raise HTTPException(404, 'Материал не найден.')
+            try:
+                item = request_materials.validate_materials(getattr(row[0], 'materials', []) or [])[ordinal-1]
+            except (IndexError, request_materials.MaterialError):
+                raise HTTPException(404, 'Материал не найден.') from None
+        if thumbnail and item['kind'] != 'photo':
+            raise HTTPException(404, 'Миниатюра недоступна.')
+        try:
+            async with asyncio.timeout(45):
+                async with app.state.material_slots:
+                    data, mime, filename = await request_materials.download(item)
+                    if thumbnail:
+                        data = await run_in_threadpool(request_materials.photo_thumbnail, data)
+                        mime, filename = 'image/jpeg', 'preview.jpg'
+        except Exception as exc:
+            # Never log a token, URL, opaque file ID or personal data.
+            logging.getLogger(__name__).warning('Request material unavailable: %s', type(exc).__name__)
+            raise HTTPException(502, 'Материал временно недоступен. Повторите попытку позднее.') from None
+        return Response(data, media_type=mime, headers={
+            'Content-Disposition': f'inline; filename="{filename}"',
+            'Cache-Control': 'no-store', 'X-Content-Type-Options': 'nosniff',
+        })
 
     @app.post('/requests/{request_id}/action')
     async def request_action(request: Request, request_id: int, csrf: str = Form(...),
@@ -446,19 +554,40 @@ def create_app(secret_key: str, *, session_factory=None, secure_cookie=False) ->
         return dict(previous=path + '?' + urlencode(dict(params, page=page-1)),
                     following=path + '?' + urlencode(dict(params, page=page+1)))
 
+    async def render_inline_service_order(request, session, actor, category_id, *,
+                                          categories=None, error=None, status_code=200):
+        if categories is None:
+            categories = await catalog_admin.list_categories(session)
+        category = next((c for c in categories if c.id == category_id), None)
+        if category is None:
+            raise HTTPException(404, 'Категория не найдена.')
+        # Never reorder a filtered/paginated subset: include disabled services as well.
+        items = await catalog_admin.ordered_items(session, 'service', category_id)
+        rows = [(item, category.name, category.is_active) for item in items]
+        return render(request, 'catalog.html', employee=actor, categories=categories, rows=rows,
+            total=len(items), page=1, pages=1, category_id=category_id, q='',
+            inline_order=True, category=category, page_size=BOT_CATALOG_PAGE_SIZE,
+            order_version=catalog_admin.order_version(items, 'service', category_id),
+            saved=request.query_params.get('saved') == '1' and not error,
+            error=error, status_code=status_code)
+
     @app.get('/catalog')
-    async def catalog_page(request: Request, category_id: int = 0, q: str = '', page: int = 1):
+    async def catalog_page(request: Request, category_id: int = 0, q: str = '', page: int = 1,
+                           order: str = ''):
         async with app.state.sessions() as session:
             actor = await staff_actor(request, session)
             if actor is None:
                 return RedirectResponse('/login', status_code=303)
             categories = await catalog_admin.list_categories(session)
+            if order == '1':
+                return await render_inline_service_order(request, session, actor, category_id,
+                                                        categories=categories)
             if category_id not in {c.id for c in categories}:
                 category_id = 0
             q = q.strip()[:100]
             rows, total, page, pages = await catalog_admin.list_services(session, category_id=category_id, search=q, page=page)
             return render(request, 'catalog.html', employee=actor, categories=categories, rows=rows,
-                total=total, page=page, pages=pages, category_id=category_id, q=q,
+                total=total, page=page, pages=pages, category_id=category_id, q=q, inline_order=False,
                 **page_links('/catalog', page, category_id=category_id, q=q))
 
     async def render_catalog_order(request, session, actor, kind, category_id, *, error=None, status_code=200):
@@ -484,14 +613,18 @@ def create_app(secret_key: str, *, session_factory=None, secure_cookie=False) ->
                 return RedirectResponse('/login', status_code=303)
             return await render_catalog_order(request, session, actor, kind, category_id)
 
+    @app.post('/catalog')
     @app.post('/catalog/order')
     async def catalog_order_save(request: Request, csrf: str = Form(...), kind: str = Form(...),
         category_id: int = Form(0), expected_version: str = Form(...), raw_order: str = Form(...)):
+        inline = request.url.path == '/catalog'
         async with app.state.sessions() as session:
             actor = await staff_actor(request, session)
             if actor is None:
                 return RedirectResponse('/login', status_code=303)
             check_csrf(request, csrf)
+            if inline and kind != 'service':
+                raise HTTPException(400, 'В каталоге доступна сортировка услуг выбранной категории.')
             try:
                 await catalog_admin.reorder_items(session, actor_id=actor.id, kind=kind,
                     category_id=category_id, expected_version=expected_version, raw_order=raw_order)
@@ -503,8 +636,13 @@ def create_app(secret_key: str, *, session_factory=None, secure_cookie=False) ->
                 actor = await staff_actor(request, session)
                 if actor is None:
                     return RedirectResponse('/login', status_code=303)
+                if inline:
+                    return await render_inline_service_order(request, session, actor, category_id,
+                        error=str(exc), status_code=exc.status_code)
                 return await render_catalog_order(request, session, actor, kind, category_id,
                     error=str(exc), status_code=exc.status_code)
+        if inline:
+            return RedirectResponse('/catalog?' + urlencode(dict(category_id=category_id, order=1, saved=1)), status_code=303)
         return RedirectResponse('/catalog/order?' + urlencode(dict(kind=kind, category_id=category_id, saved=1)), status_code=303)
 
     async def catalog_form(request, session, actor, kind, item_id, *, error=None, status_code=200, values=None):
@@ -523,7 +661,8 @@ def create_app(secret_key: str, *, session_factory=None, secure_cookie=False) ->
                 values.update(description=item.description, price='' if item.price is None else str(item.price), price_unit=item.price_unit or '', category_id=item.category_id)
         return render(request, 'catalog_form.html', employee=actor, kind=kind, item=item,
             categories=await catalog_admin.list_categories(session) if kind == 'service' else [], values=values,
-            error=error, status_code=status_code, saved=request.query_params.get('saved') == '1')
+            error=error, status_code=status_code, saved=request.query_params.get('saved') == '1',
+            has_service_image=kind == 'service' and service_images.has_image(getattr(item, 'image_url', None)))
 
     @app.get('/catalog/{kind}/{item_key}')
     async def catalog_item(request: Request, kind: str, item_key: str):
@@ -569,6 +708,60 @@ def create_app(secret_key: str, *, session_factory=None, secure_cookie=False) ->
                 return await catalog_form(request, session, actor, kind, item_id, error=str(exc),
                     status_code=exc.status_code, values=None if exc.status_code == 409 else dict(fields, category_id=category_id))
         return RedirectResponse(f'/catalog/{kind}/{saved_id}?saved=1', status_code=303)
+
+    @app.get('/catalog/service/{service_id}/image')
+    async def service_image(request: Request, service_id: int):
+        async with app.state.sessions() as session:
+            actor = await staff_actor(request, session)
+            if actor is None:
+                return RedirectResponse('/login', status_code=303)
+            if not 0 < service_id <= 2**63-1:
+                raise HTTPException(404)
+            item = await catalog_admin.get_item(session, 'service', service_id)
+            data = await run_in_threadpool(service_images.decode_image, getattr(item, 'image_url', None))
+            if data is None:
+                raise HTTPException(404, 'Изображение не найдено.')
+            return Response(data, media_type='image/jpeg', headers={'Content-Disposition': 'inline; filename="service.jpg"'})
+
+    @app.post('/catalog/service/{service_id}/image')
+    async def service_image_save(request: Request, service_id: int):
+        async with app.state.sessions() as session:
+            actor = await staff_actor(request, session)
+            if actor is None:
+                return RedirectResponse('/login', status_code=303)
+            if not 0 < service_id <= 2**63-1:
+                raise HTTPException(404)
+            length = request.headers.get('content-length', '')
+            if not length.isascii() or not length.isdecimal() or len(length) > 10 or int(length) > MAX_UPLOAD + 65536:
+                raise HTTPException(413, 'Размер запроса превышает допустимый лимит.')
+            try:
+                async with request.form(max_files=1, max_fields=3, max_part_size=8192) as form:
+                    token = form.get('csrf', '')
+                    check_csrf(request, token if isinstance(token, str) else '')
+                    action, stamp = form.get('action'), form.get('expected_updated_at')
+                    expected = {'csrf', 'action', 'expected_updated_at'} | ({'image'} if action == 'upload' else set())
+                    if (action not in ('upload', 'remove') or type(stamp) is not str or len(stamp) > 64
+                        or set(form) != expected or any(len(form.getlist(k)) != 1 for k in form)):
+                        raise UIConfigError('Некорректные поля изображения.')
+                    image_url = None
+                    if action == 'upload':
+                        upload = form.get('image')
+                        if not isinstance(upload, UploadFile):
+                            raise UIConfigError('Выберите изображение.')
+                        image_url = await run_in_threadpool(service_images.encode_image, await upload.read(MAX_UPLOAD + 1))
+                    await catalog_admin.set_service_image(session, actor_id=actor.id, service_id=service_id,
+                        expected_updated_at=stamp, image_url=image_url)
+                    await session.commit()
+            except (UIConfigError, catalog_admin.DirectoryError) as exc:
+                await session.rollback()
+                actor = await staff_actor(request, session)
+                if actor is None:
+                    return RedirectResponse('/login', status_code=303)
+                code = getattr(exc, 'status_code', 400)
+                if code in (403, 404):
+                    raise HTTPException(code, str(exc)) from exc
+                return await catalog_form(request, session, actor, 'service', service_id, error=str(exc), status_code=code)
+        return RedirectResponse(f'/catalog/service/{service_id}?saved=1', status_code=303)
 
     @app.get('/clients')
     async def clients_page(request: Request, q: str = '', page: int = 1):
@@ -669,9 +862,11 @@ def create_app(secret_key: str, *, session_factory=None, secure_cookie=False) ->
             if employee_id not in {e.id for e in executors}:
                 employee_id = 0
             rows, pending = await schedule.day_schedule(session, selected, employee_id)
+            from app.web.schedule_view import timeline
+            lanes = timeline(selected, executors, rows, employee, await dispatch.list_statuses(session), employee_id)
             def day_url(value):
                 return '/schedule?' + urlencode(dict(day=value.isoformat(), employee_id=employee_id))
-            return render(request, 'schedule.html', employee=employee, rows=rows, pending=pending,
+            return render(request, 'schedule.html', employee=employee, rows=rows, pending=pending, lanes=lanes,
                 executors=executors, selected_employee=employee_id, day=selected.isoformat(),
                 day_label=selected.strftime('%d.%m.%Y'), previous=day_url(selected-timedelta(days=1)),
                 following=day_url(selected+timedelta(days=1)), today=day_url(datetime.now(ENTERPRISE_TZ).date()))
@@ -707,6 +902,30 @@ def create_app(secret_key: str, *, session_factory=None, secure_cookie=False) ->
                 settings = await urgent_call.get_settings(session)
                 return render(request, 'urgent_call.html', employee=employee, settings=settings, error=str(exc), saved=False, status_code=400)
         return RedirectResponse('/urgent-call?saved=1', status_code=303)
+
+    @app.get('/help')
+    async def help_page(request: Request, q: str = '', topic: str = ''):
+        async with app.state.sessions() as session:
+            employee = await current_employee(request, session)
+            if employee is None:
+                return RedirectResponse('/login', status_code=303)
+            if employee.role not in ('admin', 'dispatcher'):
+                raise HTTPException(403, 'Доступ запрещён.')
+            q = q.strip()[:160]
+            topics = help_topics(employee.role, q)
+            selected = topic if any(t['key'] == topic for t in topics) else ''
+            return render(request, 'help.html', employee=employee, topics=topics, q=q, selected=selected)
+
+    @app.get('/design-system')
+    async def design_system(request: Request):
+        from app.web.frontend_assets import VERSIONS, verified_assets
+        async with app.state.sessions() as session:
+            employee = await current_employee(request, session)
+            if employee is None:
+                return RedirectResponse('/login', status_code=303)
+            if employee.role != 'admin':
+                raise HTTPException(403, 'Доступ запрещён.')
+        return render(request, 'premium/lab.html', vendor_ready=verified_assets(), versions=VERSIONS)
 
     from app.web.bot_ui_routes import register_bot_ui_routes
     register_bot_ui_routes(app, render, current_employee, check_csrf)

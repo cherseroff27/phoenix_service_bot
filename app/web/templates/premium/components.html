@@ -1,0 +1,7 @@
+{% macro icon(name, fallback='', ready=false) %}
+{% if ready %}<img class="ph-icon" src="{{ url_for('static', path='premium/vendor/icons/' ~ name ~ '.svg') }}" alt="" aria-hidden="true">{% else %}<span class="ph-icon ph-fallback" aria-hidden="true">{{ fallback }}</span>{% endif %}
+{% endmacro %}
+{% macro help(id, label, description, ready=false) %}
+<span class="ph-help" data-ph-help><button type="button" class="ph-help-button" aria-label="Справка: {{ label }}" aria-describedby="{{ id }}" aria-expanded="false">{{ icon('circle-help','?',ready) }}</button><span class="ph-tooltip" id="{{ id }}" role="tooltip" hidden>{{ description }}</span></span>
+{% endmacro %}
+{% macro status(code, label) %}<span class="ph-status ph-status-{{ code }}"><span aria-hidden="true">●</span> {{ label }}</span>{% endmacro %}

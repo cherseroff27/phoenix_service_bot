@@ -9,7 +9,19 @@ from scripts import rehearse_migration as rehearsal
 from app.worker.preview import RECIPIENTS_ENV, AFTER_ENV, parse_recipients
 from scripts.run_local_services import Child, MODULES, launcher_lock, supervise
 
-TARGET = '20261207_04'
+TARGET = '20261208_02'
+SUPPORTED_SOURCES = ('20261207_04', '20261208_01', TARGET)
+
+
+def validate_preview_path(config, before):
+    from alembic.config import Config
+    from alembic.script import ScriptDirectory
+
+    if before not in SUPPORTED_SOURCES:
+        raise RuntimeError(f'Expected local source revision in {SUPPORTED_SOURCES}; got {before}')
+    if ScriptDirectory.from_config(Config(str(config))).get_heads() != [TARGET]:
+        raise RuntimeError(f'Preview target {TARGET} must match the single candidate head')
+    return rehearsal.migration_path(config, before, TARGET) if before != TARGET else []
 
 
 def main():
@@ -31,8 +43,8 @@ def main():
     with launcher_lock(Path(sys.prefix)/'.phoenix_local_services.lock'):
         source = rehearsal.MAIN
         before = rehearsal.get_revision(source)
-        if before != '20261207_03':
-            raise RuntimeError('Expected the unchanged source revision 20261207_03')
+        config = rehearsal.ROOT/'alembic.ini'
+        validate_preview_path(config, before)
         recipients = None
         if args.with_test_bot:
             print('Only approved test accounts may use the bot. Worker (if enabled) sends only for new requests.')
@@ -45,8 +57,6 @@ def main():
             if input('Use only these test Telegram IDs? Type YES: ').strip() != 'YES':
                 print('Cancelled; no database changes.')
                 return
-        config = rehearsal.ROOT/'alembic.ini'
-        rehearsal.migration_path(config, before, TARGET)
         with tempfile.TemporaryDirectory(prefix='phoenix-ui-preview-') as directory:
             with rehearsal.clone(source, Path(directory)) as scratch:
                 cols = rehearsal.table_columns(scratch)

@@ -18,7 +18,7 @@ from app.database.session import create_engine, create_session_factory
 TABLES = {
     "users", "employees", "service_categories", "services", "request_statuses",
     "requests", "request_status_history", "appointments", "notifications", "staff_sessions",
-    "legal_company", "legal_drafts", "legal_versions", "legal_events", "request_archive_events", "urgent_call_settings", "bot_ui_drafts", "bot_ui_versions",
+    "legal_company", "legal_drafts", "legal_versions", "legal_events", "request_archive_events", "urgent_call_settings", "bot_ui_drafts", "bot_ui_versions", "purged_requests",
 }
 
 

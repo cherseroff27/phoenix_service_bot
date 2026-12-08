@@ -51,7 +51,7 @@ async def recover_notifications(session, now):
         .select_from(ServiceRequest).join(RequestStatus, RequestStatus.code == ServiceRequest.status_code)
         .join(Employee, and_(Employee.is_active.is_(True),
             Employee.role.in_(['admin', 'dispatcher']), Employee.telegram_id.is_not(None)))
-        .where(RequestStatus.is_initial.is_(True), ServiceRequest.dispatcher_id.is_(None)))).all()
+        .where(RequestStatus.is_initial.is_(True), ServiceRequest.dispatcher_id.is_(None), ServiceRequest.trashed_at.is_(None)))).all()
     count = 0
     for request_id, recipient in rows:
         stmt = insert(Notification).values(request_id=request_id, recipient_telegram_id=recipient,
@@ -72,7 +72,7 @@ async def enqueue_reminders(session, config, now):
         return 0
     rows = (await session.scalars(select(ServiceRequest).join(RequestStatus,
         RequestStatus.code == ServiceRequest.status_code).where(RequestStatus.is_initial.is_(True),
-        ServiceRequest.dispatcher_id.is_(None), or_(
+        ServiceRequest.dispatcher_id.is_(None), ServiceRequest.trashed_at.is_(None), or_(
             and_(ServiceRequest.priority == 'urgent', ServiceRequest.created_at <= now-timedelta(minutes=config.urgent_minutes)),
             and_(ServiceRequest.priority == 'normal', ServiceRequest.created_at <= now-timedelta(minutes=config.normal_minutes)))))).all()
     count = 0
@@ -92,7 +92,7 @@ async def enqueue_reminders(session, config, now):
 
 async def message_for(session, n, config, now):
     r = await session.get(ServiceRequest, n.request_id, populate_existing=True)
-    if r is None:
+    if r is None or getattr(r, 'purge_after', None) is not None:
         return None
     status = await session.get(RequestStatus, r.status_code)
     if status is None:
@@ -151,6 +151,7 @@ async def reserve_one(session, config, now, *, preview=None):
         and_(Notification.state == 'pending', Notification.next_attempt_at <= now),
         and_(Notification.state == 'processing', or_(Notification.locked_at.is_(None),
             Notification.locked_at <= now-timedelta(minutes=2)))))
+    query = query.where(~select(ServiceRequest.id).where(ServiceRequest.id == Notification.request_id, ServiceRequest.purge_after.is_not(None)).exists())
     if preview is not None:
         query = query.where(Notification.request_id > preview.after_request_id,
                             Notification.recipient_telegram_id.in_(preview.recipients))

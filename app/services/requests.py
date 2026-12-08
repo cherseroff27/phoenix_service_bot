@@ -1,5 +1,6 @@
 """Client-facing request operations. The caller owns the transaction."""
 from datetime import timedelta, timezone
+from hashlib import sha256
 from decimal import Decimal
 from uuid import UUID
 
@@ -8,10 +9,11 @@ from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.database.models import (
-    Employee, Notification, RequestStatus, RequestStatusHistory,
+    Employee, Notification, PurgedRequest, RequestStatus, RequestStatusHistory,
     Service, ServiceCategory, ServiceRequest, User,
 )
 from app.services.catalog import format_price
+from app.services import request_materials
 
 ENTERPRISE_TZ = timezone(timedelta(hours=3))
 PAGE_SIZE = 5
@@ -43,7 +45,7 @@ def validate_comment(value: str) -> str:
 
 async def create_request(session: AsyncSession, *, telegram_id: int,
                          service_id: int, priority: str, comment: str,
-                         idempotency_key: UUID, expected_catalog=None, urgent_call_fee=None) -> ServiceRequest:
+                         idempotency_key: UUID, expected_catalog=None, urgent_call_fee=None, materials=None) -> ServiceRequest:
     if priority not in PRIORITY_NAMES:
         raise RequestError('Выберите приоритет заново.')
     comment = validate_comment(comment)
@@ -55,13 +57,20 @@ async def create_request(session: AsyncSession, *, telegram_id: int,
     ).with_for_update())
     if client is None:
         raise RequestError('Профиль недоступен. Используйте /start.')
+    if await session.scalar(select(PurgedRequest.request_id).where(
+            PurgedRequest.key_digest == sha256(idempotency_key.bytes).hexdigest())) is not None:
+        raise RequestError('Эта тестовая заявка удалена. Начните оформление заново.')
     existing = await session.scalar(select(ServiceRequest).where(
         ServiceRequest.idempotency_key == idempotency_key
     ))
     if existing is not None:
-        if existing.client_id != client.id:
+        if existing.client_id != client.id or existing.trashed_at is not None:
             raise RequestError('Черновик недоступен. Оформите заявку заново.')
         return existing
+    try:
+        materials = request_materials.validate_materials([] if materials is None else materials)
+    except request_materials.MaterialError as exc:
+        raise RequestError(str(exc)) from exc
     # Prevent disabling the service/category while the request is being saved.
     service = await session.scalar(select(Service).join(
         ServiceCategory, ServiceCategory.id == Service.category_id
@@ -87,6 +96,7 @@ async def create_request(session: AsyncSession, *, telegram_id: int,
     stmt = insert(ServiceRequest).values(
         client_id=client.id, service_id=service.id, status_code=status.code,
         priority=priority, comment=comment, idempotency_key=idempotency_key, urgent_call_fee=urgent_call_fee,
+        materials=materials,
         client_name_snapshot=client.full_name, client_phone_snapshot=client.phone,
         service_name_snapshot=service.name, catalog_price_snapshot=service.price,
         catalog_price_unit_snapshot=service.price_unit,
@@ -96,7 +106,7 @@ async def create_request(session: AsyncSession, *, telegram_id: int,
         existing = await session.scalar(select(ServiceRequest).where(
             ServiceRequest.idempotency_key == idempotency_key,
             ServiceRequest.client_id == client.id))
-        if existing is None:
+        if existing is None or existing.trashed_at is not None:
             raise RequestError('Черновик недоступен. Оформите заявку заново.')
         return existing
     session.add(RequestStatusHistory(request_id=request_id, new_status_code=status.code))
@@ -116,7 +126,7 @@ def own_requests(telegram_id: int):
     return (select(ServiceRequest, RequestStatus.name)
             .join(User, User.id == ServiceRequest.client_id)
             .join(RequestStatus, RequestStatus.code == ServiceRequest.status_code)
-            .where(User.telegram_id == telegram_id, User.is_active.is_(True)))
+            .where(User.telegram_id == telegram_id, User.is_active.is_(True), ServiceRequest.purge_after.is_(None)))
 
 
 async def list_requests(session: AsyncSession, telegram_id: int, page: int = 0, *, history: bool = False):

@@ -35,6 +35,7 @@ def main():
     actions = p.add_mutually_exclusive_group(required=True)
     actions.add_argument('--version')
     actions.add_argument('--rollback', action='store_true')
+    actions.add_argument('--resume', action='store_true', help='Resume the recorded pending candidate without restoring or downgrading the DB')
     actions.add_argument('--status', action='store_true')
     p.add_argument('--migrate-from')
     p.add_argument('--migrate-to')
@@ -49,7 +50,8 @@ def main():
     options = ['-i', str(args.key), '-o', 'IdentitiesOnly=yes', '-o', 'StrictHostKeyChecking=yes']
     ssh = ['ssh', *options]
     archive = prepare(args.version) if args.version else None
-    action = 'deploy ' + args.version if archive else 'rollback' if args.rollback else 'status'
+    operation = 'deploy' if archive else 'rollback' if args.rollback else 'resume' if args.resume else 'status'
+    action = 'deploy ' + args.version if archive else operation
     if migration:
         run([sys.executable, '-m', 'scripts.rehearse_migration', '--from-revision', migration[0], '--to-revision', migration[1]])
         if git('status', '--porcelain', '--untracked-files=all') or git('rev-parse', 'HEAD') != git('rev-parse', '--verify', f'refs/tags/{args.version}^{{commit}}'):
@@ -78,7 +80,7 @@ def main():
             remote_script = remote+'/update_production.py'
             remote_backup = remote+'/backup_database.py'
             backup_hash = hashlib.sha256(backup.read_bytes()).hexdigest()
-            argv = ['sudo', 'python3', remote_script, 'deploy' if archive else 'rollback' if args.rollback else 'status']
+            argv = ['sudo', 'python3', remote_script, operation]
             if archive:
                 argv.extend([remote+'/'+archive.name, hashlib.sha256(archive.read_bytes()).hexdigest()])
             if migration:

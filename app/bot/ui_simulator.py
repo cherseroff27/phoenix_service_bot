@@ -75,6 +75,12 @@ def build_simulation(config, *, paid_enabled=True):
             prefix = 'order.' + mode
             if t in (W.ORDER_NORMAL, W.ORDER_URGENT, W.ORDER_PAID):
                 return prefix + ('.confirm.' if comment_saved else '.comment.') + t.value
+            if t == W.ORDER_MATERIALS:
+                return prefix + '.materials.' + choice + ('.sample' if node.endswith('.sample') else '')
+            if t == W.ORDER_MATERIALS_DONE:
+                return prefix + '.confirm.' + choice + ('.sample' if node.endswith('.sample') else '')
+            if t in (W.ORDER_MATERIALS_REMOVE, W.ORDER_MATERIALS_CLEAR):
+                return prefix + '.materials.' + choice
             if t == W.ORDER_CONFIRM:
                 return 'order.success'
             if t == W.ORDER_COMMENT:
@@ -125,6 +131,13 @@ def build_simulation(config, *, paid_enabled=True):
                 extra=(('Отправить тестовый комментарий',prefix+'.confirm.'+choice),),context=(mode,choice,False))
             add(prefix+'.confirm.'+choice,'order.confirm',wizard.confirmation_screen(NONCE,SERVICE,draft,COMMENT),
                 context=(mode,choice,True))
+            materials_node = prefix+'.materials.'+choice
+            add(materials_node,'order.materials',wizard.materials_screen(NONCE,[]),
+                extra=(('Прикрепить тестовое фото',materials_node+'.sample'),),context=(mode,choice,True))
+            sample_materials = [{'kind':'photo'}]
+            add(materials_node+'.sample','order.materials',wizard.materials_screen(NONCE,sample_materials),context=(mode,choice,True))
+            add(prefix+'.confirm.'+choice+'.sample','order.confirm',
+                wizard.confirmation_screen(NONCE,SERVICE,{**draft,'materials':sample_materials},COMMENT),context=(mode,choice,True))
     for kind, title in [('terms','Пользовательское соглашение'),('privacy','Политика обработки персональных данных'),
                         ('consent','Отдельное согласие'),('withdraw','Отзыв согласия')]:
         # These are deliberately NOT legal texts, consent forms or legal events.

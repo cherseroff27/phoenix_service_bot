@@ -1,20 +1,16 @@
-{% extends 'base.html' %}
-{% block head %}<link rel="stylesheet" href="{{ url_for('static', path='bot-ui.css') }}">{% endblock %}
-{% block content %}
-<div class="heading"><div><h1>Оформление уведомлений</h1><p class="muted">Черновик №{{ draft.revision }} · Не отправляется клиентам</p></div><a href="/bot-ui">К редактору</a></div>
-{% if error %}<p class="error" role="alert">{{ error }}</p>{% endif %}
-<div class="bot-ui-workspace">{% include 'bot_ui_registry.html' %}<div class="bot-ui-editor-grid">
-<section class="panel stack"><h2>Выберите событие</h2>
-<nav class="bot-ui-event-list">{% for id,item in entries.items() %}<a href="/bot-ui/notifications?key={{ id }}" {% if id == key %}aria-current="page"{% endif %}>{{ item[0] }}</a>{% endfor %}</nav>
-<h2>{{ entries[key][0] }}</h2><p>Меняется только заголовок события. Номер заявки, статус, контактные данные, цена, время и сведения о доплате формируются программой.</p>
-<form class="stack" method="post" action="/bot-ui/notifications" data-notification-editor>
+{% extends 'bot_ui_tools.html' %}
+{% from 'premium/components.html' import help with context %}
+{% block tool_title %}Оформление уведомлений{% endblock %}
+{% block tool_actions %}<a class="studio-link" href="/bot-ui/versions">Публикация</a><button type="submit" form="studio-notice-form">Сохранить черновик</button>{% endblock %}
+{% block tool_content %}
+<div class="studio-tool-banner"><strong>Настройка заголовков</strong><span>Номер заявки, статус, контакты, цена, время и доплата защищены. Настоящие уведомления не отправляются.</span></div>
+<div class="studio-tools-grid studio-notices">
+<section class="studio-panel"><div class="studio-panel-heading"><h2>События <small>{{ entries|length }}</small></h2></div><div class="studio-panel-body"><nav class="studio-screen-list studio-event-nav" aria-label="События уведомлений">{% for id,item in entries.items() %}<a href="/bot-ui/notifications?key={{ id }}" {% if id == key %}aria-current="page"{% endif %}>{{ item[0] }}</a>{% endfor %}</nav></div></section>
+<section class="studio-panel studio-canvas" data-notice-preview data-samples="{{ samples|tojson|forceescape }}" data-original="{{ heading }}"><div class="studio-panel-heading"><h2>Предпросмотр</h2><span class="studio-tool-tag">Демо</span></div><div class="studio-canvas-body"><div class="bot-ui-phone"><div class="bot-ui-phone-header"><span>Ф</span><div><strong>Феникс Сервис</strong><small>Уведомление</small></div></div><pre class="bot-ui-preview-text" data-notice-text>{{ samples.paid }}</pre></div></div><p class="studio-canvas-note">Вымышленные данные. Изменения вступят в силу после публикации.</p></section>
+<section class="studio-panel"><div class="studio-panel-heading"><h2>Свойства</h2>{{ help('notice-heading-help','Заголовок','Меняется только заголовок события. Содержимое заявки, номер, цена и время формируются автоматически.',shell_vendor_ready) }}</div><div class="studio-panel-body"><strong>{{ entries[key][0] }}</strong><form id="studio-notice-form" class="stack" method="post" action="/bot-ui/notifications" data-notification-editor data-studio-guard>
 <input type="hidden" name="csrf" value="{{ csrf }}"><input type="hidden" name="revision" value="{{ draft.revision }}"><input type="hidden" name="key" value="{{ key }}">
-<label>Заголовок<input name="heading" required maxlength="120" value="{{ heading }}" data-notice-heading></label>
-<p class="muted">Исходный заголовок: {{ entries[key][1] }}</p>
-<div class="bot-ui-save"><button type="submit">Сохранить черновик</button><button type="button" class="secondary" data-notice-default="{{ entries[key][1] }}">Исходный заголовок</button></div></form></section>
-<section class="panel bot-ui-canvas" data-notice-preview data-samples="{{ samples|tojson|forceescape }}" data-original="{{ heading }}"><h2>Предпросмотр</h2>
-<label>Вариант заявки<select data-notice-mode><option value="paid">Платный вызов</option><option value="urgent">Срочная без доплаты</option><option value="normal">Плановая</option></select></label>
-<div class="bot-ui-phone"><div class="bot-ui-phone-header"><span>Ф</span><strong>Феникс Сервис</strong></div><pre class="bot-ui-preview-text" data-notice-text>{{ samples.paid }}</pre></div>
-<p class="muted">Вымышленные данные. Настоящее уведомление не отправляется.</p></section></div></div>
+<label>Заголовок<input name="heading" required maxlength="120" value="{{ heading }}" data-notice-heading></label><p class="muted">Исходный заголовок: {{ entries[key][1] }}</p><p data-studio-dirty role="status" class="muted" hidden>Нет несохранённых изменений</p>
+<button type="button" class="secondary" data-notice-default="{{ entries[key][1] }}">Исходный заголовок</button></form>
+<label>Вариант заявки<select data-notice-mode><option value="paid">Платный вызов</option><option value="urgent">Срочная без доплаты</option><option value="normal">Плановая</option></select></label></div></section></div>
 {% endblock %}
-{% block scripts %}<script src="{{ url_for('static', path='bot-ui-notifications.js') }}" defer></script>{% endblock %}
+{% block tool_scripts %}<script src="{{ url_for('static', path='bot-ui-notifications.js') }}" defer></script>{% endblock %}

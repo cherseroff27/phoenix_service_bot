@@ -1,14 +1,12 @@
-{% extends 'base.html' %}
-{% block head %}<link rel="stylesheet" href="{{ url_for('static', path='bot-ui.css') }}">{% endblock %}
-{% block content %}
-<div class="heading"><div><h1>Медиаматериалы</h1><p class="muted">Черновик №{{ draft.revision }} · Только иллюстрации</p></div><a href="/bot-ui">К редактору</a></div>
-{% if error %}<p class="error" role="alert">{{ error }}</p>{% endif %}
-<div class="bot-ui-workspace">{% include 'bot_ui_registry.html' %}<section class="panel stack"><h2>Изображения экранов</h2>
-<p>JPEG, PNG или WebP, до 2 МиБ и 4 мегапикселей. Изображения преобразуются в JPEG до 1280 пикселей по длинной стороне, без метаданных. Не используйте персональные данные клиентов.</p>
-<p>После публикации изображения отправляются в Telegram отдельным сообщением перед текстом экрана. Текст и кнопки остаются отдельными элементами.</p>
-<div class="bot-ui-media-grid">{% for key,title in slots.items() %}<section class="bot-ui-media-slot stack"><h3>{{ title }}</h3>
-{% if key in draft.config.get('media', {}) %}<img class="bot-ui-media-image" src="/bot-ui/media/{{ key }}/{{ draft.revision }}" alt="Иллюстрация: {{ title }}">
-<form method="post" action="/bot-ui/media/{{ key }}"><input type="hidden" name="csrf" value="{{ csrf }}"><input type="hidden" name="revision" value="{{ draft.revision }}"><input type="hidden" name="action" value="remove"><button class="secondary" type="submit">Удалить изображение</button></form>
-{% else %}<p class="muted">Изображение не выбрано.</p>{% endif %}
-<form class="stack" method="post" enctype="multipart/form-data" action="/bot-ui/media/{{ key }}"><input type="hidden" name="csrf" value="{{ csrf }}"><input type="hidden" name="revision" value="{{ draft.revision }}"><input type="hidden" name="action" value="upload"><label>Выбрать изображение<input type="file" name="image" accept="image/jpeg,image/png,image/webp" required></label><button type="submit">Сохранить изображение</button></form></section>{% endfor %}</div></section></div>
+{% extends 'bot_ui_tools.html' %}
+{% from 'premium/components.html' import help with context %}
+{% block tool_title %}Медиаматериалы{% endblock %}
+{% block tool_actions %}<a class="studio-link" href="/bot-ui/simulator">Проверить в симуляторе</a><a class="studio-link" href="/bot-ui/versions">Публикация</a>{% endblock %}
+{% block tool_content %}
+<div class="studio-tool-banner"><strong>{{ help('studio-media-help','Иллюстрации','Это оформление общих экранов. Для фото конкретной услуги откройте каталог. Изменения оформления применяются после публикации.',shell_vendor_ready) }} Иллюстрации экранов · {{ draft.config.get('media', {})|length }}/{{ slots|length }}</strong><span>Это оформление бота, не фотографии объектов клиентов. После публикации иллюстрации отображаются вместе с текстом и кнопками, если текст помещается в подпись. Для длинного текста используются связанные сообщения.</span><details><summary>Требования к изображениям</summary><p>JPEG, PNG или WebP, до 2 МиБ и 4 мегапикселей. Изображения преобразуются в JPEG до 1280 пикселей по длинной стороне, без метаданных. Не используйте персональные данные клиентов.</p></details></div>
+<div class="studio-media-library">{% for key,title in slots.items() %}<section class="studio-panel"><div class="studio-panel-heading"><h2>{{ title }}</h2><span class="studio-tool-tag">{{ 'Установлено' if key in draft.config.get('media', {}) else 'Нет изображения' }}</span></div><div class="studio-panel-body">
+<div class="studio-media-preview">{% if key in draft.config.get('media', {}) %}<img class="bot-ui-media-image" src="/bot-ui/media/{{ key }}/{{ draft.revision }}" alt="Иллюстрация: {{ title }}">{% else %}<div class="studio-media-empty"><span aria-hidden="true">▧</span><p>Изображение не выбрано</p></div>{% endif %}</div>
+<form class="stack" method="post" enctype="multipart/form-data" action="/bot-ui/media/{{ key }}" data-studio-guard><input type="hidden" name="csrf" value="{{ csrf }}"><input type="hidden" name="revision" value="{{ draft.revision }}"><input type="hidden" name="action" value="upload"><label>Выбрать изображение<input type="file" name="image" accept="image/jpeg,image/png,image/webp" required></label><p class="muted" data-studio-file role="status" hidden></p><button type="submit">{{ 'Заменить изображение' if key in draft.config.get('media', {}) else 'Сохранить изображение' }}</button></form>
+{% if key in draft.config.get('media', {}) %}<form method="post" action="/bot-ui/media/{{ key }}" data-studio-remove><input type="hidden" name="csrf" value="{{ csrf }}"><input type="hidden" name="revision" value="{{ draft.revision }}"><input type="hidden" name="action" value="remove"><button class="secondary" type="submit">Удалить изображение</button></form>{% endif %}
+<a class="studio-link" href="{{ '/bot-ui' if key == 'home' else '/bot-ui/screens/' ~ key }}">К экрану</a></div></section>{% endfor %}</div>
 {% endblock %}

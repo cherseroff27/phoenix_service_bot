@@ -227,10 +227,11 @@ async def test_photo_optional_and_navigation_preserved(failed):
         assert msg.edit_text.call_args.args[0]=='Новое оформление'
         msg.edit_reply_markup.assert_not_awaited()
     else:
-        assert msg.answer.call_args.args[0]=='Новое оформление'
+        assert msg.answer_photo.call_args.kwargs['caption']=='Новое оформление'
+        msg.answer.assert_not_awaited()
         msg.edit_reply_markup.assert_awaited_once_with(reply_markup=None)
         msg.edit_text.assert_not_awaited()
-    keyboard=(msg.edit_text if failed else msg.answer).call_args.kwargs['reply_markup']
+    keyboard=(msg.edit_text if failed else msg.answer_photo).call_args.kwargs['reply_markup']
     assert sorted(b.callback_data for row in keyboard.inline_keyboard for b in row)==actions(HOME)
 
 

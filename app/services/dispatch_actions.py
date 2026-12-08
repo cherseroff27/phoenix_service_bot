@@ -55,7 +55,7 @@ def allowed_actions(row, employee, statuses):
     """UI hints only: permissions and status rules are checked again under lock."""
     r = row[0]
     current = next((s for s in statuses if s.code == r.status_code), None)
-    if current is None or getattr(current, 'is_terminal', False):
+    if getattr(r, 'trashed_at', None) is not None or current is None or getattr(current, 'is_terminal', False):
         return False, False, []
     permitted = getattr(current, 'allowed_transitions', []) or []
     initial = getattr(current, 'is_initial', r.status_code == 'new')
@@ -76,7 +76,7 @@ async def apply_action(session: AsyncSession, *, request_id: int, actor_id: int,
     if actor is None or not actor.is_active or actor.role not in WEB_ROLES:
         raise DispatchError('Доступ запрещён.', 403)
     r = await session.scalar(select(ServiceRequest).where(ServiceRequest.id == request_id).with_for_update().execution_options(populate_existing=True))
-    if r is None:
+    if r is None or getattr(r, 'trashed_at', None) is not None:
         raise DispatchError('Заявка не найдена.', 404)
     if r.version != expected_version:
         raise DispatchError('Заявка уже изменена. Проверьте актуальные данные и повторите действие.', 409)

@@ -31,6 +31,7 @@ def request_query(*, status='', priority='', search=''):
                    Employee.full_name.label('dispatcher_name')).join(
         RequestStatus, RequestStatus.code == r.status_code).outerjoin(
         Employee, Employee.id == r.dispatcher_id)
+    query = query.where(r.trashed_at.is_(None))
     if status:
         query = query.where(r.status_code == status)
     if priority:
@@ -48,11 +49,21 @@ def request_query(*, status='', priority='', search=''):
     return query
 
 
-async def list_dispatch_requests(session: AsyncSession, *, status='', priority='', search='', page=1, archived=False):
-    query = request_query(status=status, priority=priority, search=search)
+def archive_filter(query, archived):
     latest = (select(RequestArchiveEvent.action).where(RequestArchiveEvent.request_id == ServiceRequest.id)
               .order_by(RequestArchiveEvent.id.desc()).limit(1).correlate(ServiceRequest).scalar_subquery())
-    query = query.where(func.coalesce(latest, 'restore') == ('archive' if archived else 'restore'))
+    return query.where(func.coalesce(latest, 'restore') == ('archive' if archived else 'restore'))
+
+
+async def status_counts(session: AsyncSession, *, priority='', search='', archived=False):
+    # Aggregate the whole filtered collection, not the currently displayed page.
+    source = archive_filter(request_query(priority=priority, search=search), archived).subquery()
+    result = await session.execute(select(source.c.status_code, func.count()).group_by(source.c.status_code))
+    return dict(result.all())
+
+
+async def list_dispatch_requests(session: AsyncSession, *, status='', priority='', search='', page=1, archived=False):
+    query = archive_filter(request_query(status=status, priority=priority, search=search), archived)
     total = await session.scalar(select(func.count()).select_from(query.subquery()))
     pages = max(1, (total + PAGE_SIZE - 1) // PAGE_SIZE)
     page = max(1, min(page, pages))

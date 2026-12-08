@@ -14,4 +14,4 @@ COPY scripts ./scripts
 RUN chmod -R a+rX pyproject.toml constraints.production.txt alembic.ini app migrations scripts
 USER 10001:10001
 # Verify Alembic can read its configuration and revisions as the runtime user.
-RUN python -m alembic heads
+RUN python -m alembic heads && python -m scripts.install_frontend_assets --check

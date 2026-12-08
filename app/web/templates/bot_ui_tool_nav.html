@@ -1,0 +1,5 @@
+<nav class="studio-tool-nav" aria-label="Инструменты Phoenix Studio">
+{% for path, label in [('/bot-ui','Редактор экранов'),('/bot-ui/simulator','Симулятор'),('/bot-ui/notifications','Уведомления'),('/bot-ui/media','Медиаматериалы'),('/bot-ui/versions','Публикация и версии')] %}
+<a href="{{ path }}" {% if request.url.path == path or (path == '/bot-ui' and request.url.path.startswith('/bot-ui/screens/')) %}aria-current="page"{% endif %}>{{ label }}</a>
+{% endfor %}
+</nav>

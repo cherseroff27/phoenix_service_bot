@@ -26,7 +26,7 @@ async def change(session, *, request_id, actor_id, expected_event, action):
         raise DispatchError('Доступ запрещён.', 403)
     request = await session.scalar(select(ServiceRequest).where(ServiceRequest.id == request_id)
         .with_for_update().execution_options(populate_existing=True))
-    if request is None:
+    if request is None or getattr(request, 'trashed_at', None) is not None:
         raise DispatchError('Заявка не найдена.', 404)
     if not can_manage(request, actor):
         raise DispatchError('Архивировать может администратор или ответственный диспетчер.', 403)

@@ -1,0 +1,3 @@
+<nav class="legal-nav" aria-label="Управление документами">
+{% for path,name in [('/documents','Обзор'),('/documents/terms','Соглашение'),('/documents/privacy','Политика'),('/documents/consent','Согласие'),('/documents/company','Реквизиты'),('/documents/events','Реестр')] %}
+<a href="{{ path }}" {% if request.url.path == path or (path != '/documents' and request.url.path.startswith(path ~ '/')) %}aria-current="page"{% endif %}>{{ name }}</a>{% endfor %}<a href="/legal">Публичные документы ↗</a></nav>

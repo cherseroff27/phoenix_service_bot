@@ -3,6 +3,7 @@ from decimal import Decimal
 
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.orm import defer
 
 from app.database.models import Service, ServiceCategory
 
@@ -26,7 +27,7 @@ async def get_category(session: AsyncSession, category_id: int) -> ServiceCatego
 
 async def list_services(session: AsyncSession, category_id: int) -> list[Service]:
     result = await session.scalars(
-        select(Service).join(ServiceCategory, ServiceCategory.id == Service.category_id)
+        select(Service).options(defer(Service.image_url)).join(ServiceCategory, ServiceCategory.id == Service.category_id)
         .where(Service.category_id == category_id, Service.is_active.is_(True),
                ServiceCategory.is_active.is_(True))
         .order_by(Service.sort_order, Service.name, Service.id)

@@ -59,7 +59,10 @@ def detail_screen(r, name, page, history, *, terminal):
     else:
         lines.append('Платный внеочередной вызов: не выбран.')
     lines.append('Согласованная итоговая стоимость: ' + catalog.format_price(r.agreed_price) if r.agreed_price is not None else 'Итоговую стоимость согласует диспетчер.')
-    lines += ['', 'Приоритет: ' + requests.PRIORITY_NAMES.get(r.priority, r.priority), '', '📝 Ваш комментарий']
+    lines += ['', 'Приоритет: ' + requests.PRIORITY_NAMES.get(r.priority, r.priority)]
+    if getattr(r, 'materials', None):
+        lines.append(f'📎 Сопроводительные материалы: {len(r.materials)}')
+    lines += ['', '📝 Ваш комментарий']
     # The static headings occupy known positions, not matches in the comment.
     spans = tuple((slot, sum(len(line)+1 for line in lines[:index]),
                    sum(len(line)+1 for line in lines[:index])+len(lines[index]))

@@ -9,13 +9,14 @@ from aiogram.filters import StateFilter
 from aiogram.types import CallbackQuery, ErrorEvent, Message
 
 from app.bot import legal_flow, wizard_screens as ws, account_screens as account
-from app.bot.handlers.catalog import service_view, root_screen
+from app.bot.handlers.catalog import service_screen, root_screen
 from app.bot.screen_renderer import edit_view, show_screen, render
 from app.bot.screens import HOME
 from app.bot.states import RequestDraft
 from app.database.models import RequestStatus
 from app.services import catalog, requests, urgent_call, legal_consents as consents
 from app.services.users import get_user
+from app.services import request_materials
 
 logger = logging.getLogger(__name__)
 router = Router(name='requests')
@@ -56,6 +57,7 @@ async def request_callback(query: CallbackQuery, state: FSMContext, session_fact
     priority = re.fullmatch(r'req:p:([a-f0-9]{32}):(urgent|normal|paid)', data)
     confirm = re.fullmatch(r'req:(ok|edit):([a-f0-9]{32})', data)
     control = re.fullmatch(r'req:(priority|cancel|back):([a-f0-9]{32})', data)
+    media = re.fullmatch(r'req:(materials|materials_done|materials_remove|materials_clear):([a-f0-9]{32})', data)
     listing = re.fullmatch(r'req:l:([0-9]{1,9})(?::([ah]))?', data)
     detail = re.fullmatch(r'req:d:([0-9]{1,19}):([0-9]{1,9})(?::([ah]))?', data)
     comment = re.fullmatch(r'req:c:([0-9]{1,19}):([0-9]{1,9}):([ah])', data)
@@ -84,7 +86,7 @@ async def request_callback(query: CallbackQuery, state: FSMContext, session_fact
             repeat=bool(repeat), price=catalog.format_price(service.price, service.price_unit))))
         return
     draft = await state.get_data()
-    if control and current in (RequestDraft.priority.state, RequestDraft.comment.state, RequestDraft.confirm.state) and draft.get('key') == control[2]:
+    if control and current in (RequestDraft.priority.state, RequestDraft.comment.state, RequestDraft.materials.state, RequestDraft.confirm.state) and draft.get('key') == control[2]:
         await query.answer()
         if control[1] == 'cancel':
             await state.clear()
@@ -104,7 +106,7 @@ async def request_callback(query: CallbackQuery, state: FSMContext, session_fact
                     else:
                         items = await catalog.list_services(session, service.category_id)
                         page = next((i // catalog.PAGE_SIZE for i, item in enumerate(items) if item.id == service.id), 0)
-                        view = await service_view(session, service.id, page)
+                        screen = await service_screen(session, service.id, page)
             await state.clear()
             if screen is not None:
                 await show_screen(message, screen, edit=True)
@@ -150,6 +152,29 @@ async def request_callback(query: CallbackQuery, state: FSMContext, session_fact
             await state.set_state(RequestDraft.comment)
             await edit_view(message, *render(ws.comment_screen(key, updated)))
         return
+    if media and draft.get('key') == media[2] and ((media[1] == 'materials' and current == RequestDraft.confirm.state) or (media[1] != 'materials' and current == RequestDraft.materials.state)):
+        await query.answer()
+        if not await legal_flow.require(message, state, session_factory, query.from_user.id, continuation='order'):
+            return
+        items = request_materials.validate_materials(draft.get('materials', []))
+        if media[1] == 'materials_done':
+            async with session_factory() as session:
+                service = await catalog.get_service(session, draft['service_id'])
+            if service is None:
+                await state.clear()
+                await show_screen(message, HOME, notice='Услуга больше недоступна. Выберите другую.')
+                return
+            await show_confirmation(message, state, service, draft, draft['comment'], edit=True)
+            return
+        if media[1] == 'materials_remove':
+            items = items[:-1]
+        elif media[1] == 'materials_clear':
+            items = []
+        key = uuid4().hex
+        await state.update_data(materials=items, key=key)
+        await state.set_state(RequestDraft.materials)
+        await edit_view(message, *render(ws.materials_screen(key, items)))
+        return
     if confirm and current == RequestDraft.confirm.state and draft.get('key') == confirm[2]:
         await query.answer()
         if confirm[1] == 'edit':
@@ -168,7 +193,7 @@ async def request_callback(query: CallbackQuery, state: FSMContext, session_fact
                     service_id=draft['service_id'], priority=draft['priority'],
                     comment=draft['comment'], idempotency_key=UUID(hex=draft['idempotency_key']),
                     expected_catalog=draft['catalog_snapshot'],
-                    urgent_call_fee=draft.get('urgent_call_fee'))
+                    urgent_call_fee=draft.get('urgent_call_fee'), materials=draft.get('materials', []))
                 status = await session.get(RequestStatus, request.status_code)
                 number, name = requests.request_number(request.id), status.name
         except requests.UrgentCallChanged:
@@ -250,6 +275,27 @@ async def receive_comment(message: Message, state: FSMContext, session_factory):
         await show_screen(message, HOME, notice='Услуга больше недоступна. Выберите другую.')
         return
     await show_confirmation(message, state, service, draft, comment)
+
+
+@router.message(RequestDraft.materials)
+async def receive_material(message: Message, state: FSMContext, session_factory):
+    if not await active_user(session_factory, message.from_user.id):
+        await state.clear()
+        await message.answer('Профиль недоступен. Используйте /start.')
+        return
+    if not await legal_flow.require(message, state, session_factory, message.from_user.id, continuation='order'):
+        return
+    draft = await state.get_data()
+    try:
+        item = request_materials.from_message(message)
+        items = request_materials.validate_materials([*draft.get('materials', []), item])
+    except request_materials.MaterialError as exc:
+        await message.answer(str(exc))
+        return
+    key = uuid4().hex
+    await state.update_data(materials=items, key=key)
+    text, keyboard = render(ws.materials_screen(key, items))
+    await message.answer(text, reply_markup=keyboard, parse_mode=None)
 
 
 async def refresh_priority(message, state, fee, *, changed=True):

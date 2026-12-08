@@ -53,11 +53,30 @@ def confirmation_screen(key, service, draft, comment):
     else:
         text += comment
     return Screen('order.confirm', text, (
+        (action(f'📎 Фото и видео ({len(draft.get("materials", []))}/5)', T.ORDER_MATERIALS, key),),
         (action('✅ Подтвердить заявку', T.ORDER_CONFIRM, key),),
         (action('✏ Изменить комментарий', T.ORDER_COMMENT, key),),
         (action('‹ Изменить приоритет', T.ORDER_PRIORITY, key),),
         (action('✖ Отменить оформление', T.ORDER_CANCEL, key),),
     ))
+
+
+def materials_screen(key, items):
+    photos = sum(item['kind'] == 'photo' for item in items)
+    videos = len(items) - photos
+    text = ('📎 Сопроводительные материалы\n\n'
+        'Пришлите фото или видео объекта, чтобы диспетчер мог оценить объём работ. '
+        'Этот шаг необязателен. Отправляйте только нужные для заявки материалы, без лишних персональных данных и документов. '
+        'Файлы передаются через Telegram и будут доступны уполномоченным сотрудникам в карточке заявки.\n\n'
+        'До 5 файлов, до 20 МиБ каждый и 50 МиБ суммарно. Видео — MP4.\n'
+        f'Прикреплено: {len(items)}/5 (фото: {photos}, видео: {videos}).\n\n'
+        'Дождитесь сообщения о приёме всех файлов, затем нажмите «Готово» под последним сообщением.')
+    rows = [(action('✅ Готово · к проверке заявки', T.ORDER_MATERIALS_DONE, key),)]
+    if items:
+        rows += [(action('Удалить последний файл', T.ORDER_MATERIALS_REMOVE, key),),
+                 (action('Очистить вложения', T.ORDER_MATERIALS_CLEAR, key),)]
+    rows.append((action('✖ Отменить оформление', T.ORDER_CANCEL, key),))
+    return Screen('order.materials', text, tuple(rows))
 
 
 def comment_separate(screen):

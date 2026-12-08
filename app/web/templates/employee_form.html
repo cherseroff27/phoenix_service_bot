@@ -1,30 +1,32 @@
 {% extends 'base.html' %}
+{% from 'premium/components.html' import help, icon, status with context %}
+{% block head %}<link rel="stylesheet" href="{{ url_for('static', path='premium/directory.css') }}">{% endblock %}
 {% block title %}Карточка сотрудника | Феникс{% endblock %}
-{% block content %}
+{% block content %}<div class="ph-directory dir-editor">
 <a class="back" href="/employees">← Все сотрудники</a>
 <div class="heading"><div><h1>{{ target.full_name if target else 'Новый сотрудник' }}</h1><p class="muted">{{ roles[role] }}{% if target %} · № {{ target.id }}{% endif %}</p></div></div>
 {% if error %}<p class="error" role="alert">{{ error }}</p>{% elif saved %}<p class="success" role="status">Данные сотрудника сохранены.</p>{% endif %}
 {% if editable %}
-<form class="panel stack staff-form" method="post" action="{{ '/employees/' ~ target.id if target else '/employees/new' }}">
+<form class="dir-panel dir-form" method="post" action="{{ '/employees/' ~ target.id if target else '/employees/new' }}">
 <input type="hidden" name="csrf" value="{{ csrf }}">
 {% if target %}<input type="hidden" name="expected_updated_at" value="{{ target.updated_at.isoformat() }}">{% else %}<input type="hidden" name="role" value="{{ role }}">{% endif %}
-<label>ФИО<input name="full_name" maxlength="200" required value="{{ values.get('full_name','') }}" autocomplete="name"></label>
+<section class="dir-field-section"><div class="dir-title"><h2>Профиль сотрудника</h2>{{ help('dir-staff-profile','Профиль','ФИО и специализация помогают диспетчеру выбрать исполнителя. Телефон необязателен.',shell_vendor_ready) }}</div><label>ФИО<input name="full_name" maxlength="200" required value="{{ values.get('full_name','') }}" autocomplete="name"></label>
 <label>Телефон (необязательно)<input name="phone" maxlength="11" inputmode="tel" pattern="7[0-9]{10}" value="{{ values.get('phone','') }}" placeholder="79901234567"></label>
 <label>Специализация<input name="specialization" maxlength="250" value="{{ values.get('specialization','') }}" placeholder="Например: сантехника, электрика"></label>
-{% if role != 'executor' %}
-<h2>Доступ в веб-админку</h2>
+</section><section class="dir-field-section">{% if role != 'executor' %}
+<div class="dir-title"><h2>Доступ в веб-админку</h2>{{ help('dir-staff-access','Доступ','Пароль можно оставить пустым при редактировании, чтобы не менять его. Изменение учётной записи завершает прежние сессии.',shell_vendor_ready) }}</div>
 <label>Логин<input name="login" maxlength="64" minlength="3" required value="{{ values.get('login','') }}" autocomplete="off"></label>
 <label>{{ 'Новый пароль (оставьте пустым, чтобы не менять)' if target else 'Пароль' }}<input type="password" name="password" minlength="{{ min_password_length }}" maxlength="{{ max_password_length }}" {% if not target %}required{% endif %} autocomplete="new-password"></label>
 <label>Повторите пароль<input type="password" name="repeat_password" minlength="{{ min_password_length }}" maxlength="{{ max_password_length }}" {% if not target %}required{% endif %} autocomplete="new-password"></label>
 <p class="muted small">От {{ min_password_length }} до {{ max_password_length }} символов. Пароль не отображается и не хранится в открытом виде. После изменения учётной записи прежние сессии прекращают действовать.</p>
 {% else %}<p class="muted">Исполнитель не входит в веб-админку. Диспетчер сообщает ему о работах самостоятельно.</p>{% endif %}
-{% if target %}{% if role == 'admin' %}<input type="hidden" name="active" value="yes">{% else %}<label>Активность<select name="active"><option value="yes" {% if target.is_active %}selected{% endif %}>Активен</option><option value="no" {% if not target.is_active %}selected{% endif %}>Отключён</option></select></label><p class="muted small">Отключение сохраняет историю заявок и запрещает вход или будущие назначения. При незавершённых работах отключение недоступно.</p>{% endif %}{% endif %}
-<div class="staff-buttons"><button type="submit">{{ 'Сохранить изменения' if target else 'Создать сотрудника' }}</button><a class="button secondary" href="/employees">Отмена</a></div>
+</section><section class="dir-field-section" {% if not target or role == 'admin' %}hidden{% endif %}><h2>Активность {{ help('dir-active-staff-help','Активность','Отключение сохраняет историю, но запрещает вход или будущие назначения. При незавершённых работах отключение недоступно.',shell_vendor_ready) }}</h2>{% if target %}{% if role == 'admin' %}<input type="hidden" name="active" value="yes">{% else %}<label>Активность<select name="active"><option value="yes" {% if target.is_active %}selected{% endif %}>Активен</option><option value="no" {% if not target.is_active %}selected{% endif %}>Отключён</option></select></label><p class="muted small">Отключение сохраняет историю заявок и запрещает вход или будущие назначения. При незавершённых работах отключение недоступно.</p>{% endif %}{% endif %}
+</section><div class="dir-save"><button class="ph-btn ph-primary" type="submit">{{ 'Сохранить изменения' if target else 'Создать сотрудника' }}</button><a class="button secondary" href="/employees">Отмена</a></div>
 </form>
 {% else %}<div class="panel"><p>Учётная запись другого администратора доступна только для просмотра.</p><p>Логин: {{ target.login }}</p><p>Телефон: {{ target.phone or 'Не указан' }}</p></div>{% endif %}
 {% if target and editable and role != 'executor' %}
-<section class="panel stack staff-form">
-<h2>Уведомления Telegram</h2>
+<section class="dir-panel dir-form">
+<div class="dir-title"><h2>Уведомления Telegram</h2>{{ help('dir-staff-telegram','Привязка Telegram','Получите одноразовый код у сотрудника после команды /staff_link. Не передавайте код другим людям.',shell_vendor_ready) }}</div>
 <p>{{ 'Telegram привязан' if target.telegram_id else 'Telegram не привязан' }}</p>
 <p class="muted small">Сотрудник должен отправить /staff_link нашему боту в личном чате и лично передать полученный код администратору. Не принимайте код от неизвестного человека.</p>
 <form method="post" action="/employees/{{ target.id }}/telegram" class="stack">
@@ -40,4 +42,4 @@
 </form>{% endif %}
 </section>
 {% endif %}
-{% endblock %}
+</div>{% endblock %}

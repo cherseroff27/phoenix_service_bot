@@ -1,0 +1,11 @@
+{% extends 'base.html' %}
+{% block head %}<link rel="stylesheet" href="{{ url_for('static', path='bot-ui.css') }}"><link rel="stylesheet" href="{{ url_for('static', path='premium/studio.css') }}"><link rel="stylesheet" href="{{ url_for('static', path='premium/studio-tools.css') }}">{% endblock %}
+{% block content %}
+<div class="ph-studio-tools">
+<div class="studio-toolbar"><div class="studio-title"><span class="studio-eyebrow">PHOENIX STUDIO</span><h1>{% block tool_title %}{% endblock %}</h1><small>Сохранённый черновик №{{ draft.revision }}</small></div><div class="studio-actions">{% block tool_actions %}{% endblock %}</div></div>
+{% include 'bot_ui_tool_nav.html' %}
+{% if error %}<p class="error" role="alert">{{ error }}</p>{% endif %}
+{% block tool_content %}{% endblock %}
+</div>
+{% endblock %}
+{% block scripts %}<script src="{{ url_for('static', path='premium/studio-tools.js') }}" defer></script>{% block tool_scripts %}{% endblock %}{% endblock %}

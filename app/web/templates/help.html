@@ -1,0 +1,12 @@
+{% extends 'base.html' %}
+{% block head %}<link rel="stylesheet" href="{{ url_for('static', path='premium/help.css') }}">{% endblock %}
+{% block title %}Справка | Феникс Сервис{% endblock %}
+{% block content %}
+<div class="ph-guide">
+<div class="ph-guide-heading"><p class="ph-eyebrow">PHOENIX SERVICE · СПРАВКА</p><h1>Работа с сервисом</h1><p>Пошаговые инструкции для {{ 'администратора' if employee.role == 'admin' else 'диспетчера' }}. Откройте нужную тему и отмечайте выполненные шаги.</p></div>
+<form method="get" action="/help" class="ph-guide-search"><label for="guide-query">Поиск по инструкциям</label><div><input id="guide-query" name="q" type="search" maxlength="160" value="{{ q }}" placeholder="Например: заявка, стоимость, расписание"><button class="ph-btn ph-primary">Найти</button>{% if q %}<a class="ph-btn ph-secondary" href="/help">Сбросить</a>{% endif %}</div></form>
+<div class="ph-guide-layout"><details class="ph-panel ph-guide-index" data-guide-index open><summary>Темы справки</summary><nav aria-label="Темы справки">{% for t in topics %}<a href="#guide-{{ t.key }}">{{ t.title }}</a>{% else %}<p>Нет подходящих тем.</p>{% endfor %}</nav></details><div class="ph-guide-topics"><p class="muted" role="status">Тем найдено: {{ topics|length }}. Отметки действуют только на этой странице и не изменяют рабочие данные.</p>
+{% for t in topics %}<details id="guide-{{ t.key }}" class="ph-panel ph-guide-topic" data-guide {% if selected == t.key or (q and topics|length == 1) %}open{% endif %}><summary><strong>{{ t.title }}</strong><small>{{ t.summary }}</small></summary><div class="ph-guide-body"><div class="ph-guide-progress" hidden><span data-guide-count role="status">0 / {{ t.steps|length }}</span><progress max="{{ t.steps|length }}" value="0" aria-label="Выполненные шаги"></progress></div><ol>{% for step in t.steps %}<li><label><input type="checkbox" data-guide-step><span>{{ step }}</span></label></li>{% endfor %}</ol><p class="ph-guide-caution"><strong>Важно:</strong> {{ t.caution }}</p><div class="ph-actions"><a class="ph-btn ph-secondary" href="{{ t.url }}" target="_blank" rel="noopener">Открыть раздел ↗</a><button type="button" class="ph-btn ph-secondary" data-guide-reset hidden>Сбросить отметки</button></div></div></details>{% else %}<section class="ph-panel"><h2>Ничего не найдено</h2><p>Попробуйте другое слово или сбросьте поиск.</p></section>{% endfor %}</div></div>
+</div>
+{% endblock %}
+{% block scripts %}<script src="{{ url_for('static', path='premium/help.js') }}" defer></script>{% endblock %}

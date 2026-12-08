@@ -1,9 +1,11 @@
 """Catalogue maintenance and read-only client directory."""
 import hashlib
+from asyncio import to_thread
 import json
 from uuid import uuid4
 
 from sqlalchemy import func, or_, select
+from sqlalchemy.orm import defer
 
 from app.database.models import Employee, Service, ServiceCategory, ServiceRequest, RequestStatus, User
 from app.services.dispatch_actions import parse_price, DispatchError
@@ -43,7 +45,7 @@ async def list_categories(session):
 
 
 async def list_services(session, *, category_id=0, search='', page=1):
-    q = select(Service, ServiceCategory.name, ServiceCategory.is_active).join(ServiceCategory, ServiceCategory.id == Service.category_id)
+    q = select(Service, ServiceCategory.name, ServiceCategory.is_active).options(defer(Service.image_url)).join(ServiceCategory, ServiceCategory.id == Service.category_id)
     if category_id:
         q = q.where(Service.category_id == category_id)
     if search:
@@ -83,7 +85,7 @@ async def ordered_items(session, kind, category_id=0, *, lock=False):
         query = select(model)
     elif kind == 'service' and 0 < category_id <= 2**63-1:
         model = Service
-        query = select(model).where(model.category_id == category_id)
+        query = select(model).options(defer(Service.image_url)).where(model.category_id == category_id)
     else:
         raise DirectoryError('Выберите категорию или услуги.', 400)
     query = query.order_by(model.sort_order, model.name, model.id).execution_options(populate_existing=True)
@@ -175,7 +177,7 @@ async def save_item(session, *, actor_id, kind, item_id=None, expected_updated_a
 
 
 async def list_clients(session, *, search='', page=1):
-    count = select(func.count(ServiceRequest.id)).where(ServiceRequest.client_id == User.id).correlate(User).scalar_subquery()
+    count = select(func.count(ServiceRequest.id)).where(ServiceRequest.client_id == User.id, ServiceRequest.trashed_at.is_(None)).correlate(User).scalar_subquery()
     q = select(User, count.label('request_count'))
     if search:
         q = q.where(or_(User.full_name.icontains(search, autoescape=True), User.phone.contains(search, autoescape=True)))
@@ -186,6 +188,23 @@ async def client_detail(session, client_id, page=1):
     client = await session.get(User, client_id)
     if client is None:
         return None, [], 0, 1, 1
-    q = select(ServiceRequest, RequestStatus.name).join(RequestStatus, RequestStatus.code == ServiceRequest.status_code).where(ServiceRequest.client_id == client_id)
+    q = select(ServiceRequest, RequestStatus.name).join(RequestStatus, RequestStatus.code == ServiceRequest.status_code).where(ServiceRequest.client_id == client_id, ServiceRequest.trashed_at.is_(None))
     rows, total, page, pages = await paged(session, q, page, ServiceRequest.created_at.desc(), ServiceRequest.id.desc())
     return client, rows, total, page, pages
+
+
+async def set_service_image(session, *, actor_id, service_id, expected_updated_at, image_url):
+    """Use the same catalogue lock/version as ordinary service edits."""
+    from app.services.service_images import decode_image
+    if image_url is not None and await to_thread(decode_image, image_url) is None:
+        raise DirectoryError('Недопустимое изображение.')
+    await lock_catalog(session, actor_id)
+    item = await session.scalar(select(Service).where(Service.id == service_id)
+                                .with_for_update().execution_options(populate_existing=True))
+    if item is None:
+        raise DirectoryError('Услуга не найдена.', 404)
+    if item.updated_at.isoformat() != expected_updated_at:
+        raise DirectoryError('Карточка уже изменена. Проверьте актуальные данные.', 409)
+    item.image_url = image_url
+    item.updated_at = func.clock_timestamp()
+    await session.flush()

@@ -42,7 +42,14 @@ FROZEN = {'compose.production.yml', 'deploy/Caddyfile', 'deploy/setup_roles.sql'
           'scripts/prepare_production_env.py', '.env.production.example'}
 
 
+VENDOR_PREFIX = 'app/web/static/premium/vendor/'
+VENDOR_LICENSES = {VENDOR_PREFIX + name for name in (
+    'bootstrap.LICENSE.txt', 'sortablejs.LICENSE.txt', 'lucide.LICENSE.txt')}
+
+
 def allowed(name: str) -> bool:
+    if name in VENDOR_LICENSES:
+        return True
     if name in ROOT_FILES:
         return True
     p = PurePosixPath(name)
@@ -98,6 +105,20 @@ def revision_files(base):
             if p.is_file() and '__pycache__' not in p.parts and p.suffix in {'.py', '.mako'}}
 
 
+V160_CHAIN = ('20261207_04', '20261208_01', '20261208_02')
+V160_REVISIONS = {
+    'migrations/versions/20261208_01_request_materials.py': '624ffeb8953684386d959064beeefaf27613608fd76254a9f6bc77ac935d2ed1',
+    'migrations/versions/20261208_02_request_trash.py': '104a5222cccb52af673dac08f3e32cbad9deddfee3ea09303cfac4d8bfb10fde',
+}
+V150_COMMIT = '25c77b7abb2c29b3fcdcf3839d4e1be4da6f4865'
+
+
+def planned_chain(before, after):
+    if (before, after) == (V160_CHAIN[0], V160_CHAIN[-1]):
+        return V160_CHAIN[1:]
+    return (after,)
+
+
 def check_frozen(stage: Path, root: Path, schema_root=None, migration=False) -> None:
     for name in sorted(FROZEN):
         if normalized(stage/name) != normalized(root/name):
@@ -113,6 +134,10 @@ def check_frozen(stage: Path, root: Path, schema_root=None, migration=False) -> 
     if any(candidate.get(name) != data for name, data in existing.items()):
         raise RuntimeError('Migration change blocked: existing history changed')
     added = set(candidate) - set(existing)
+    if migration == (V160_CHAIN[0], V160_CHAIN[-1]):
+        if added != set(V160_REVISIONS) or any(sha(candidate[name]) != expected for name, expected in V160_REVISIONS.items()):
+            raise RuntimeError('Expected exactly the two reviewed v1.6.0 revision files')
+        return
     if len(added) != 1 or any(not re.fullmatch(r'migrations/versions/[A-Za-z0-9_]+\.py', x) for x in added):
         raise RuntimeError('Exactly one new revision file is allowed per migration release')
 
@@ -245,6 +270,49 @@ def switch(image, expected=REVISION):
     ready(image_id(image))
 
 
+def legacy_target(record, expected):
+    if expected != V160_CHAIN[-1]:
+        return False
+    version = record.get('version', '')
+    if not VERSION.fullmatch(version):
+        raise RuntimeError('Unknown rollback image version')
+    if tuple(map(int, version[1:].split('.'))) >= (1, 6, 0):
+        return False
+    if version != 'v1.5.0' or record.get('commit') != V150_COMMIT:
+        raise RuntimeError('Legacy image not reviewed for the expanded schema')
+    return True
+
+
+# Any historical new-screen snapshot is incompatible with the old Studio.
+# Never erase user data or rewrite immutable snapshots to force a rollback.
+V160_ROLLBACK_SQL = """SELECT CASE WHEN
+        EXISTS (SELECT 1 FROM requests WHERE trashed_at IS NOT NULL)
+        OR EXISTS (SELECT 1 FROM purged_requests)
+        OR EXISTS (SELECT 1 FROM requests WHERE materials <> '[]'::jsonb)
+        OR EXISTS (SELECT 1 FROM services WHERE image_url LIKE 'data:image/jpeg;base64,%')
+        OR EXISTS (SELECT 1 FROM bot_ui_drafts WHERE (config->'screens') ? 'order.materials')
+        OR EXISTS (SELECT 1 FROM bot_ui_versions WHERE (config->'screens') ? 'order.materials')
+        THEN 'blocked' ELSE 'safe' END"""
+
+
+def require_legacy_compatibility(record, expected):
+    if not legacy_target(record, expected):
+        return
+    if live_sql(V160_ROLLBACK_SQL) != 'safe':
+        raise RuntimeError('Rollback to v1.5.0 blocked: new data requires v1.6.0 or a compatible forward release')
+
+
+def switch_record(record, expected):
+    if legacy_target(record, expected):
+        # Stop all writers before the definitive check to close the race between
+        # preflight and switching. The pending journal is already durable.
+        require_revision(expected)
+        require_legacy_compatibility(record, expected)
+        compose('stop', *SERVICES)
+        require_legacy_compatibility(record, expected)
+    switch(record['image'], expected)
+
+
 def atomic_json(path, value):
     tmp = path.with_suffix('.tmp')
     with tmp.open('w', encoding='utf-8') as f:
@@ -309,12 +377,12 @@ def transition(folder, old, target, previous, expected=REVISION, source=None):
     atomic_json(journal, {'old': old, 'target': target, 'previous': previous, 'revision': expected,
                           'schema_source': source})
     try:
-        switch(target['image'], expected)
+        switch_record(target, expected)
         save_state(folder, target, old, expected, source)
     except (Exception, KeyboardInterrupt):
         print('Switch failed; attempting same-schema recovery.', flush=True)
         try:
-            switch(old['image'], expected)
+            switch_record(old, expected)
             save_state(folder, old, previous, expected, source)
         except (Exception, KeyboardInterrupt):
             print('RECOVERY NOT CONFIRMED. Run --rollback; pending journal retained.', flush=True)
@@ -335,13 +403,17 @@ def candidate_command(release, candidate, *args):
 
 
 def validate_chain(release, candidate, before, after):
-    # Load the actual candidate's Alembic graph, without applying it.
-    code = ('import sys; from alembic.config import Config; from alembic.script import ScriptDirectory; '
-            's=ScriptDirectory.from_config(Config("alembic.ini")); a,b=sys.argv[1:]; '
-            'r=s.get_revision(b); '
-            'sys.exit(0 if s.get_heads()==[b] and r.revision==b and r.down_revision==a '
-            'and not r.dependencies and s.get_revision(a).revision==a else "Expected one linear revision")')
-    candidate_command(release, candidate, '-c', code, exact_revision(before), exact_revision(after))
+    # Load the actual candidate graph. Only the exact reviewed two-step path
+    # or the original single linear revision is accepted.
+    code = ("import sys; from alembic.config import Config; from alembic.script import ScriptDirectory; "
+            "s=ScriptDirectory.from_config(Config('alembic.ini')); a,b,*expected=sys.argv[1:]; "
+            "nodes=list(reversed(list(s.iterate_revisions(b,a)))); "
+            "parents=[a]+expected[:-1]; "
+            "ok=(s.get_heads()==[b] and s.get_revision(a).revision==a and "
+            "[r.revision for r in nodes]==expected and "
+            "all(r.down_revision==parent and not r.dependencies for r,parent in zip(nodes,parents))); "
+            "sys.exit(0 if ok else 'Unexpected migration chain')")
+    candidate_command(release, candidate, '-c', code, exact_revision(before), exact_revision(after), *planned_chain(before, after))
 
 
 def live_sql(sql):
@@ -448,7 +520,7 @@ def recover_migration(folder, pending):
                 candidate_command(release, source_tag, '-m', 'alembic', 'check')
             else:
                 candidate_command(folder/pending['target']['source'], pending['old']['retained_tag'], '-m', 'alembic', 'check')
-        switch(pending['old']['image'], actual)
+        switch_record(pending['old'], actual)
         save_state(folder, pending['old'], pending['previous'], actual, pending.get('schema_source'))
     elif actual == pending['after']:
         # Only the explicitly reviewed backwards-compatible expansion is accepted.
@@ -456,7 +528,7 @@ def recover_migration(folder, pending):
         # snapshot would be incorrect. A durable validation marker is required.
         if not pending.get('validated'):
             verify_migration(folder, pending)
-        switch(pending['old']['image'], actual)
+        switch_record(pending['old'], actual)
         save_state(folder, pending['old'], None, actual, pending['target']['source'])
     else:
         raise RuntimeError('Unknown DB revision; no automatic recovery or restore')
@@ -486,7 +558,7 @@ def migration_transition(folder, old, target, previous, before, after, source):
         verify_migration(folder, pending)
         pending['validated'] = True
         atomic_json(journal, pending)
-        switch(target['image'], after)
+        switch_record(target, after)
         save_state(folder, target, old, after, target['source'])
     except (Exception, KeyboardInterrupt):
         print('Migration release failed; attempting non-destructive recovery.', flush=True)
@@ -502,7 +574,7 @@ def migration_transition(folder, old, target, previous, before, after, source):
 
 def deploy(folder, archive, checksum, migration=None):
     if (folder/'pending.json').exists():
-        raise RuntimeError('Interrupted update: run rollback before deploying')
+        raise RuntimeError('Interrupted update: inspect status, then use rollback or resume')
     state = read_state(folder)
     expected = state_revision(state)
     source = (state or {}).get('schema_source')
@@ -521,7 +593,11 @@ def deploy(folder, archive, checksum, migration=None):
         manifest = unpack(archive, checksum, staging)
         if manifest['version'] == old['version']:
             raise RuntimeError('This version is already active; use a new version')
-        check_frozen(staging, ROOT, reference, migration is not None)
+        if migration == (V160_CHAIN[0], V160_CHAIN[-1]) and (
+                old.get('version') != 'v1.5.0' or old.get('commit') != V150_COMMIT
+                or manifest['version'] != 'v1.6.0'):
+            raise RuntimeError('Two-revision release is reserved for reviewed v1.5.0 -> v1.6.0')
+        check_frozen(staging, ROOT, reference, migration or False)
         release = folder/(manifest['version']+'-'+manifest['commit'][:12]+'-'+uuid.uuid4().hex[:8])
         staging.rename(release)
     finally:
@@ -558,7 +634,7 @@ def rollback(folder):
             return
         expected = exact_revision(pending.get('revision', REVISION))
         require_revision(expected)
-        switch(pending['old']['image'], expected)
+        switch_record(pending['old'], expected)
         save_state(folder, pending['old'], pending['previous'], expected, pending.get('schema_source'))
         journal.unlink()
         print('Interrupted update recovered:', pending['old']['version'])
@@ -573,8 +649,49 @@ def rollback(folder):
     if image_id(LIVE) != state['current']['image']:
         raise RuntimeError('Recorded version differs from active image tag')
     image_id(state['previous']['image'])
+    require_legacy_compatibility(state['previous'], expected)
     backup(expected)
     transition(folder, state['current'], state['previous'], state['previous'], expected, state.get('schema_source'))
+
+
+def resume_pending(folder):
+    journal = folder/'pending.json'
+    if not journal.is_file():
+        raise RuntimeError('No pending transition to resume')
+    pending = json.loads(journal.read_text())
+    target = pending['target']
+    expected = exact_revision(pending['after'] if pending.get('kind') == 'migration' else pending.get('revision', REVISION))
+    if expected != V160_CHAIN[-1] or legacy_target(target, expected):
+        raise RuntimeError('Resume is reserved for a pending v1.6.0-compatible candidate on schema 20261208_02')
+    require_no_migration_container()
+    require_revision(expected)
+    run('python3', '-m', 'scripts.prepare_production_env', 'check')
+    compose('config', '--quiet')
+    if image_id(target['retained_tag']) != target['image']:
+        raise RuntimeError('Recorded candidate image changed')
+    compose('stop', *SERVICES)
+    require_revision(expected)
+    if pending.get('kind') == 'migration':
+        source = target['source']
+        if not pending.get('validated'):
+            verify_migration(folder, pending)
+            pending['validated'] = True
+            atomic_json(journal, pending)
+        else:
+            release = schema_root(folder, {'revision': expected, 'schema_source': source})
+            candidate_command(release, target['retained_tag'], '-m', 'alembic', 'check')
+            verify_runtime_permissions()
+    else:
+        source = pending.get('schema_source')
+        schema_root(folder, {'revision': expected, 'schema_source': source})
+        release = schema_root(folder, {'revision': expected, 'schema_source': target['source']})
+        candidate_command(release, target['retained_tag'], '-m', 'alembic', 'check')
+        verify_runtime_permissions()
+    backup(expected)
+    switch_record(target, expected)
+    save_state(folder, target, pending['old'], expected, source)
+    journal.unlink()
+    print('Pending candidate resumed:', target['version'], flush=True)
 
 
 def main():
@@ -587,6 +704,7 @@ def main():
     d.add_argument('--migrate-to')
     d.add_argument('--compatible-expansion', action='store_true')
     sub.add_parser('rollback')
+    sub.add_parser('resume')
     sub.add_parser('status')
     args = parser.parse_args()
     if os.geteuid() != 0:
@@ -605,6 +723,8 @@ def main():
             deploy(folder, args.archive, args.checksum, migration)
         elif args.action == 'rollback':
             rollback(folder)
+        elif args.action == 'resume':
+            resume_pending(folder)
         else:
             print('Revision:', revision())
             print('Pending recovery:', (folder/'pending.json').exists())

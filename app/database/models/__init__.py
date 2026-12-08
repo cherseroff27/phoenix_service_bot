@@ -120,6 +120,9 @@ class ServiceRequest(TimestampMixin, Base):
         CheckConstraint("length(btrim(comment)) BETWEEN 1 AND 2000", name="comment_length"),
         CheckConstraint("agreed_price IS NULL OR agreed_price >= 0", name="agreed_price_nonnegative"),
         CheckConstraint("version >= 1", name="version_positive"),
+        CheckConstraint("CASE WHEN jsonb_typeof(materials) = 'array' THEN jsonb_array_length(materials) <= 5 ELSE false END", name="materials_array"),
+        CheckConstraint("(trashed_at IS NULL AND trashed_by_id IS NULL AND purge_after IS NULL) OR (trashed_at IS NOT NULL AND trashed_by_id IS NOT NULL AND (purge_after IS NULL OR purge_after > trashed_at))", name="trash_state"),
+        Index("ix_requests_purge_after", "purge_after"),
         Index("ix_requests_status_created", "status_code", "created_at"),
     )
     id: Mapped[int] = mapped_column(BigInteger, primary_key=True)
@@ -130,6 +133,7 @@ class ServiceRequest(TimestampMixin, Base):
     priority: Mapped[str] = mapped_column(String(20))
     urgent_call_fee: Mapped[Decimal | None] = mapped_column(Numeric(12, 2))
     comment: Mapped[str] = mapped_column(Text)
+    materials: Mapped[list[dict]] = mapped_column(JSONB, server_default=text("'[]'::jsonb"))
     address: Mapped[str | None] = mapped_column(String(500))
     agreed_price: Mapped[Decimal | None] = mapped_column(Numeric(12, 2))
     scheduled_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
@@ -143,6 +147,18 @@ class ServiceRequest(TimestampMixin, Base):
     idempotency_key: Mapped[UUID] = mapped_column(Uuid, unique=True)
     version: Mapped[int] = mapped_column(Integer, server_default="1")
     accepted_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    trashed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    trashed_by_id: Mapped[int | None] = mapped_column(ForeignKey("employees.id", ondelete="RESTRICT"))
+    purge_after: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+
+
+class PurgedRequest(Base):
+    """Minimal deletion receipt; no client names, comments or media references."""
+    __tablename__ = 'purged_requests'
+    request_id: Mapped[int] = mapped_column(BigInteger, primary_key=True, autoincrement=False)
+    key_digest: Mapped[str] = mapped_column(String(64), unique=True)
+    actor_id: Mapped[int] = mapped_column(ForeignKey('employees.id', ondelete='RESTRICT'))
+    purged_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
 
 
 class RequestStatusHistory(Base):
@@ -194,7 +210,7 @@ class Notification(Base):
 
 __all__ = [
     "Appointment", "Employee", "Notification", "RequestStatus", "RequestStatusHistory",
-    "Service", "ServiceCategory", "ServiceRequest", "StaffSession", "User",
+    "Service", "ServiceCategory", "ServiceRequest", "StaffSession", "User", "PurgedRequest",
     "LegalCompany", "LegalDraft", "LegalVersion", "LegalEvent", "RequestArchiveEvent", "UrgentCallSettings", "BotUIDraft", "BotUIVersion",
 ]
 

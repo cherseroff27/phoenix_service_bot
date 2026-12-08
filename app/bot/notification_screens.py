@@ -28,7 +28,11 @@ def staff_message(r, reminder=False, *, heading_override=None):
         lines.append('Приоритет обработки диспетчером, без доплаты и гарантии внеочередного выезда.')
     lines += ['', '👤 Клиент', one_line(r.client_name_snapshot),
               f'Телефон: +{r.client_phone_snapshot}',
-              f'Поступила: {local_date(r.created_at)} (UTC+3)', '', '📝 Комментарий: ']
+              f'Поступила: {local_date(r.created_at)} (UTC+3)']
+    materials = getattr(r, 'materials', None)
+    if materials:
+        lines.append(f'📎 Сопроводительные материалы: {len(materials)} · в карточке заявки.')
+    lines += ['', '📝 Комментарий: ']
     prefix = '\n'.join(lines)
     suffix = '\n\nОткройте заявку в веб-диспетчерской.'
     budget = 4096 - units(prefix + suffix)

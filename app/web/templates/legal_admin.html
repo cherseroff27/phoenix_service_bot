@@ -1,8 +1,10 @@
-{% extends 'base.html' %}{% block title %}Документы | Феникс{% endblock %}{% block content %}
-<div class="heading"><div><p class="eyebrow">Управление сервисом</p><h1>Документы и соглашения</h1><p class="muted">Шаблоны, реквизиты и опубликованные редакции</p></div><a class="button secondary" href="/legal">Публичные документы</a></div>
-{% if error %}<p class="error" role="alert">{{ error }}</p>{% endif %}
-<section class="panel stack">
-  <h2>Обязательные подтверждения</h2>
+{% extends 'base.html' %}{% from 'premium/components.html' import help, status with context %}
+{% block head %}<link rel="stylesheet" href="{{ url_for('static',path='premium/legal.css') }}">{% endblock %}
+{% block content %}<div class="ph-legal"><div class="legal-heading"><div><p class="eyebrow">Управление / Документы</p><h1>Документы и соглашения</h1><p class="muted">Подготовка, публикация и подтверждения клиентов</p></div><a class="ph-btn ph-secondary" href="/legal">Публичные документы ↗</a></div>{% include 'premium/legal_nav.html' %}{% if error %}<p class="error" role="alert">{{ error }}</p>{% endif %}
+<div class="legal-summary"><section class="ph-panel"><p class="ph-muted">Опубликованные документы</p><strong class="legal-metric">{{ rows|selectattr('2')|list|length }} / {{ rows|length }}</strong><p class="muted">Доступны клиентам</p></section><section class="ph-panel"><p class="ph-muted">Подтверждения</p><strong>{{ 'Включены' if activation.record else 'Режим подготовки' }}</strong><p class="muted">{{ 'Действуют актуальные редакции' if activation.record else 'Активация отдельным действием' }}</p></section><section class="ph-panel"><p class="ph-muted">Реквизиты</p><strong>{{ company.company_name }}</strong><a href="/documents/company">Редактировать →</a></section></div>
+<section class="ph-panel"><div class="legal-heading"><h2>Документы</h2><span class="ph-muted">{{ rows|length }} шаблона</span></div><p class="muted">Начальные тексты — примеры для согласования руководством. Они не публикуются автоматически.</p><div class="legal-doc-grid">{% for kind,title,version in rows %}<article class="legal-doc-card"><span class="legal-doc-icon" aria-hidden="true">▤</span><h3>{{ title }}</h3>{{ status('performing','Редакция №' ~ version.number) if version else status('completed','Не опубликовано') }}<a class="ph-btn ph-secondary" href="/documents/{{ kind }}">Редактировать и история →</a></article>{% endfor %}</div></section>
+<div class="legal-two"><section class="ph-panel legal-activation">
+  <div class="legal-heading"><h2>Обязательные подтверждения {{ help('activation-help','Обязательные подтверждения','Включение требует согласования руководством и не отключается через панель. Публикация документов сама по себе не активирует обязательные подтверждения.',shell_vendor_ready) }}</h2></div>
   {% if activation.record %}
     <p class="success">Обязательные подтверждения включены.</p>
     <p>Дата включения (UTC): {{ activation.record.activated_at }} · ID администратора: {{ activation.record.activated_by_id }}</p>
@@ -16,15 +18,12 @@
       <form method="post" action="/documents/activate" class="stack">
         <input type="hidden" name="csrf" value="{{ csrf }}">
         <input type="hidden" name="expected_token" value="{{ activation.token }}">
-        <label><input type="checkbox" name="confirmed" value="yes" required> Документы утверждены руководством, проверены и готовы к обязательному применению. Понимаю, что включение необратимо через веб-панель.</label>
-        <div><button type="submit">Включить обязательные подтверждения</button></div>
+        <label class="legal-confirm"><input type="checkbox" name="confirmed" value="yes" required> Документы утверждены руководством, проверены и готовы к обязательному применению. Понимаю, что включение необратимо через веб-панель.</label>
+        <div><button class="ph-btn ph-primary" type="submit">Включить обязательные подтверждения</button></div>
       </form>
     {% else %}
       <p class="muted">Для включения сначала опубликуйте пользовательское соглашение и политику обработки данных. Отдельное добровольное согласие не является обязательным условием.</p>
     {% endif %}
   {% endif %}
 </section>
-<section class="panel"><div class="section-heading"><h2>Реквизиты компании</h2><a class="button secondary" href="/documents/company">Редактировать</a></div><p>{{ company.company_name }} · ИНН {{ company.inn }}</p><p class="muted">{{ company.address }}</p><p>Изменения реквизитов применяются к черновикам. Опубликованные документы сохраняют исходный текст.</p></section>
-<section class="panel"><h2>Шаблоны документов</h2><p class="muted">Начальные тексты — примеры для согласования руководством. Они не публикуются автоматически.</p><div class="category-grid">{% for kind,title,version in rows %}<article class="category-card"><h3>{{ title }}</h3><p>{% if version %}Опубликована редакция №{{ version.number }}{% else %}Не опубликовано{% endif %}</p><div class="staff-buttons"><a href="/documents/{{ kind }}">Редактировать и история →</a></div></article>{% endfor %}</div></section>
-<section class="panel"><h2>Реестр подтверждений</h2><p>История принятия, ознакомления, отказов и отзывов. После включения обязательных подтверждений новая регистрация и новые заявки требуют актуального соглашения и ознакомления с политикой; согласие на дополнительные цели добровольно. Ранее созданные заявки остаются доступны.</p><a class="button secondary" href="/documents/events">Открыть реестр</a></section>
-{% endblock %}
+<div class="legal-stack"><section class="ph-panel"><h2>Реквизиты компании</h2><strong>{{ company.company_name }}</strong><p>ИНН {{ company.inn }}</p><p class="muted">{{ company.address }}</p><p>Изменения реквизитов применяются к черновикам. Опубликованные документы сохраняют исходный текст.</p><a class="ph-btn ph-secondary" href="/documents/company">Редактировать</a></section><section class="ph-panel"><h2>Реестр подтверждений</h2><p>История принятия, ознакомления, отказов и отзывов. Ранее созданные заявки остаются доступны. Дополнительное согласие добровольно.</p><a class="ph-btn ph-secondary" href="/documents/events">Открыть реестр</a></section></div></div>{% include 'premium/legal_materials_note.html' %}</div>{% endblock %}

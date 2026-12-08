@@ -9,6 +9,7 @@ from pathlib import Path, PurePosixPath
 import re
 import subprocess
 import sys
+import tempfile
 import zipfile
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -24,7 +25,14 @@ REQUIRED = ROOT_FILES | {'app/production.py', 'deploy/Caddyfile', 'deploy/setup_
                         'scripts/backup_database.py', 'scripts/prepare_production_env.py', 'migrations/env.py'}
 
 
+VENDOR_PREFIX = 'app/web/static/premium/vendor/'
+VENDOR_LICENSES = {VENDOR_PREFIX + name for name in (
+    'bootstrap.LICENSE.txt', 'sortablejs.LICENSE.txt', 'lucide.LICENSE.txt')}
+
+
 def allowed(name: str) -> bool:
+    if name in VENDOR_LICENSES:
+        return True
     if name in ROOT_FILES:
         return True
     p = PurePosixPath(name)
@@ -53,6 +61,23 @@ def local_test_guard() -> None:
         raise RuntimeError('Expected development and local PostgreSQL on port 5433; refusing tests')
 
 
+def verify_archived_frontend(files: dict) -> None:
+    """Check the actual Git archive, not just the working directory."""
+    from app.web.frontend_assets import EXPECTED, verified_assets
+    required = EXPECTED | {'manifest.json'}
+    included = {name[len(VENDOR_PREFIX):] for name in files if name.startswith(VENDOR_PREFIX)}
+    if included != required:
+        raise RuntimeError('Frontend bundle missing or contains unexpected files; commit all verified vendor assets')
+    with tempfile.TemporaryDirectory(prefix='phoenix-release-assets-') as tmp:
+        root = Path(tmp) / 'vendor'
+        for name in sorted(required):
+            target = root / name
+            target.parent.mkdir(parents=True, exist_ok=True)
+            target.write_bytes(files[VENDOR_PREFIX + name])
+        if not verified_assets(root):
+            raise RuntimeError('Frontend bundle in Git archive failed integrity verification')
+
+
 def prepare(version: str) -> Path:
     if not VERSION.fullmatch(version):
         raise ValueError('Use version vX.Y.Z')
@@ -64,6 +89,7 @@ def prepare(version: str) -> Path:
     # Stable releases must be reachable from main, not an experimental branch alone.
     subprocess.run(['git', 'merge-base', '--is-ancestor', commit, 'main'], cwd=ROOT, check=True)
     local_test_guard()
+    subprocess.run([sys.executable, '-m', 'scripts.install_frontend_assets', '--check'], cwd=ROOT, check=True)
     subprocess.run([sys.executable, '-m', 'pytest', '-q'], cwd=ROOT, check=True)
     if git('status', '--porcelain', '--untracked-files=all') or git('rev-parse', 'HEAD') != commit:
         raise RuntimeError('Sources changed during tests')
@@ -82,6 +108,7 @@ def prepare(version: str) -> Path:
             files[entry.filename] = archive.read(entry)
     if not REQUIRED <= files.keys():
         raise RuntimeError('Required deployment files missing: ' + ', '.join(sorted(REQUIRED - files.keys())))
+    verify_archived_frontend(files)
     manifest = {'version': version, 'commit': commit, 'files': {p: digest(data) for p, data in sorted(files.items())}}
     out = ROOT / 'releases' / f'phoenix-{version}-{commit[:12]}.zip'
     out.parent.mkdir(exist_ok=True)

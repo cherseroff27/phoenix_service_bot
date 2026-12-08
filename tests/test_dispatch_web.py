@@ -49,6 +49,9 @@ def web(monkeypatch):
         seen.update(kwargs)
         return [row], 1, 1, 1
 
+    async def counts(session, **kwargs):
+        return {'new': 1, 'in_progress': 0}
+
     async def detail(session, request_id):
         return (row, [(SimpleNamespace(created_at=r.created_at, public_comment=None), 'Новая', None)]) if request_id == 42 else (None, [])
 
@@ -75,6 +78,7 @@ def web(monkeypatch):
     monkeypatch.setattr(dispatch, 'active_employee', active)
     monkeypatch.setattr(dispatch, 'list_statuses', statuses)
     monkeypatch.setattr(dispatch, 'list_dispatch_requests', listing)
+    monkeypatch.setattr(dispatch, 'status_counts', counts)
     monkeypatch.setattr(dispatch, 'request_detail', detail)
     with TestClient(create_app('test-secret-' * 5, session_factory=factory), follow_redirects=False) as client:
         yield client, employee, seen

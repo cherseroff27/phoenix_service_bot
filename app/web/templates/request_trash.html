@@ -1,0 +1,17 @@
+{% extends 'base.html' %}
+{% from 'premium/components.html' import help, icon with context %}
+{% block head %}<link rel="stylesheet" href="{{ url_for('static', path='premium/dispatch.css') }}">{% endblock %}
+{% block content %}
+<section class="pd-workspace">
+<div class="pd-heading"><div><p class="eyebrow">PHOENIX DISPATCH</p><h1>Корзина заявок</h1><p class="muted">Восстановление и хранение удалённых заявок</p></div><a class="ph-btn ph-secondary" href="/requests">← Рабочий список</a></div>
+<nav class="pd-tabs" aria-label="Разделы заявок"><a class="ph-btn ph-secondary" href="/requests">Рабочий список</a><a class="ph-btn ph-secondary" href="/requests?archive=1">Архив</a><a class="ph-btn pd-selected" aria-current="page" href="/requests/trash">Корзина</a></nav>
+<section class="pd-list-panel"><div class="pd-list-head"><div><h2>В корзине <span class="pd-total">{{ total }}</span></h2><p class="muted small">Восстановление возвращает заявку в исходный раздел. Только явно подтверждённые тестовые заявки удаляются после 30 дней.</p></div>{{ help('trash-retention','Срок хранения','По истечении срока worker удаляет тестовую заявку и связанные записи. Реальные завершённые заказы остаются в корзине до восстановления. Резервные копии и сообщения Telegram не очищаются этой операцией.',shell_vendor_ready) }}</div>
+{% if error %}<p class="error" role="alert">{{ error }}</p>{% endif %}
+<form action="/requests/trash-bulk" method="post" class="stack"><input type="hidden" name="csrf" value="{{ csrf }}"><input type="hidden" name="source" value="trash"><input type="hidden" name="action" value="restore">
+<div class="pd-table-wrap"><table class="pd-table"><thead><tr><th>Заявка / услуга</th><th>Статус</th><th>Перемещена</th><th>Хранение</th><th>Восстановление</th></tr></thead><tbody>
+{% for r, status_name in rows %}<tr><td data-label="Заявка / услуга"><strong>{{ r.id|request_number }}</strong><span class="pd-service">{{ r.service_name_snapshot }}</span><span class="muted small">{{ r.client_name_snapshot }}</span></td><td data-label="Статус">{{ status_name }}</td><td data-label="Перемещена">{{ r.trashed_at|local_date }}</td><td data-label="Хранение">{% if r.purge_after %}<strong>Тестовая · {{ days[r.id] }} дн.</strong><span class="muted small">Срок: {{ r.purge_after|local_date }}</span>{% else %}Без автоудаления{% endif %}</td><td data-label="Восстановление"><label class="bulk-choice"><input type="checkbox" name="trash_selected" value="{{ r.id }}:{{ r.version }}"> Выбрать</label></td></tr>
+{% else %}<tr><td colspan="5" class="pd-empty">Корзина пуста.</td></tr>{% endfor %}</tbody></table></div>
+{% if rows %}<button class="ph-btn ph-primary" type="submit">Восстановить выбранные</button>{% endif %}</form>
+<nav class="pagination pd-pages" aria-label="Страницы">{% if page>1 %}<a class="ph-btn ph-secondary" href="/requests/trash?page={{ page-1 }}">← Назад</a>{% endif %}<span>Страница {{ page }} из {{ pages }}</span>{% if page<pages %}<a class="ph-btn ph-secondary" href="/requests/trash?page={{ page+1 }}">Далее →</a>{% endif %}</nav></section>
+</section>
+{% endblock %}
